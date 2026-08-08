@@ -1,20 +1,26 @@
-using System.Diagnostics;
 using System.Globalization;
 
 namespace DataMosher.Core.Tests;
 
 /// <summary>
 /// Fabrique de fixtures AVI/MPEG-4 via ffmpeg, générées à la volée pour les
-/// tests — aucun binaire vidéo versionné dans le dépôt. Nécessite ffmpeg sur
-/// le PATH : c'est ainsi que l'approche AVI/MPEG-4 elle-même (et la
-/// convention d'offset idx1 qu'<see cref="AviIndex"/> applique) a été
-/// validée empiriquement, pas supposée — voir le plan. Fournit aussi le
-/// test décisif du plan lui-même (<see cref="DecodeErrors"/>) : après
-/// chaque opération de moshing, "ffmpeg -v error -f null -" doit sortir une
-/// erreur vide.
+/// tests — aucun binaire vidéo versionné dans le dépôt. Passe par
+/// <see cref="FfmpegRunner"/> (résolution + lecture parallèle de stdout/
+/// stderr) plutôt que d'invoquer ffmpeg à la main : un fichier
+/// volontairement bendé produit des milliers de lignes d'erreur sur stderr,
+/// et un <c>WaitForExit()</c> lancé avant d'avoir drainé ce flux bloque
+/// indéfiniment dès que le tampon du tube (~64 Ko) se remplit — un vrai
+/// deadlock qui a existé ici sans jamais se déclencher tant que stderr
+/// restait vide sur des fichiers sains.
 /// </summary>
 internal static class AviFixtures
 {
+    // "Path.GetTempPath()" comme dossier d'app : on sait qu'il n'y a jamais
+    // de "ffmpeg-bin/" à sa racine, donc Resolve retombe systématiquement
+    // sur le PATH (le ffmpeg du système) — c'est exactement ce que ces
+    // fixtures veulent, ffmpeg embarqué ou non.
+    private static readonly FfmpegRunner Runner = FfmpegRunner.Resolve(Path.GetTempPath());
+
     /// <summary>
     /// Génère un AVI/MPEG-4 Part 2 (Xvid) synthétique, vidéo seule. Avec les
     /// valeurs par défaut (20 frames, GOP de 5) : I-frames aux positions
@@ -64,22 +70,44 @@ internal static class AviFixtures
         return RunFfmpegToFile(args, extension: "mp4");
     }
 
+    /// <summary>Sortie d'erreur de <see cref="Decode"/> — vide si et
+    /// seulement si le décodage n'a rien signalé. Bon oracle pour un fichier
+    /// SAIN (c'est exactement ce qui a validé l'approche pendant l'analyse
+    /// initiale : suppression d'I-frame, duplication de P-frame, zéro
+    /// erreur). MAUVAIS oracle pour un fichier volontairement bendé, où
+    /// produire des erreurs macrobloc est l'effet recherché — utiliser
+    /// <see cref="Decode"/> directement dans ce cas.</summary>
+    public static string DecodeErrors(byte[] aviBytes) => Decode(aviBytes).Stderr;
+
     /// <summary>
-    /// Décode le fichier avec "ffmpeg -v error -f null -" et renvoie sa
-    /// sortie d'erreur — vide si et seulement si le décodage n'a signalé
-    /// aucun problème. C'est exactement le test qui a validé l'approche
-    /// pendant l'analyse initiale (suppression d'I-frame, duplication de
-    /// P-frame : zéro erreur de décodage) ; ici, un test à part entière.
+    /// Décode le fichier et rend compte du résultat : code de sortie, texte
+    /// d'erreur brut, nombre de lignes d'erreur, et nombre de frames
+    /// réellement décodées (<c>ffprobe -count_frames</c>, qui décode pour de
+    /// vrai plutôt que de lire une métadonnée déclarative — celle-ci peut
+    /// être fausse sur un fichier reconstruit à la main).
     /// </summary>
-    public static string DecodeErrors(byte[] aviBytes)
+    public static DecodeReport Decode(byte[] aviBytes)
     {
         string path = TempPath("avi");
         File.WriteAllBytes(path, aviBytes);
         try
         {
-            using var process = StartFfmpeg(["-v", "error", "-i", path, "-f", "null", "-"]);
-            process.WaitForExit();
-            return process.StandardError.ReadToEnd();
+            var decoded = Runner.RunFfmpegAsync(["-v", "error", "-i", path, "-f", "null", "-"])
+                .GetAwaiter().GetResult();
+            int errorLines = decoded.StandardError.Length == 0
+                ? 0
+                : decoded.StandardError.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length;
+
+            var probed = Runner.RunFfprobeAsync(
+            [
+                "-v", "error", "-count_frames", "-select_streams", "v:0",
+                "-show_entries", "stream=nb_read_frames",
+                "-of", "default=noprint_wrappers=1:nokey=1",
+                path,
+            ]).GetAwaiter().GetResult();
+            int decodedFrames = int.TryParse(probed.StandardOutput.Trim(), out int n) ? n : -1;
+
+            return new DecodeReport(decoded.ExitCode, decoded.StandardError, errorLines, decodedFrames);
         }
         finally
         {
@@ -92,12 +120,12 @@ internal static class AviFixtures
         string path = TempPath(extension);
         try
         {
-            using var process = StartFfmpeg(["-y", "-hide_banner", "-loglevel", "error", .. args, path]);
-            process.WaitForExit();
-            if (process.ExitCode != 0)
+            var result = Runner.RunFfmpegAsync(["-y", "-hide_banner", "-loglevel", "error", .. args, path])
+                .GetAwaiter().GetResult();
+            if (!result.Success)
             {
-                string stderr = process.StandardError.ReadToEnd();
-                throw new InvalidOperationException($"ffmpeg a échoué (code {process.ExitCode}) :\n{stderr}");
+                throw new InvalidOperationException(
+                    $"ffmpeg a échoué (code {result.ExitCode}) :\n{result.StandardError}");
             }
             return File.ReadAllBytes(path);
         }
@@ -107,25 +135,16 @@ internal static class AviFixtures
         }
     }
 
-    private static Process StartFfmpeg(string[] args)
-    {
-        var psi = new ProcessStartInfo("ffmpeg") { RedirectStandardError = true, UseShellExecute = false };
-        foreach (var a in args) psi.ArgumentList.Add(a);
-
-        try
-        {
-            return Process.Start(psi) ?? throw new InvalidOperationException("ffmpeg n'a pas démarré.");
-        }
-        catch (System.ComponentModel.Win32Exception ex)
-        {
-            throw new InvalidOperationException(
-                "ffmpeg introuvable sur le PATH — requis pour ces tests " +
-                "(voir le plan : l'approche AVI/MPEG-4 a elle-même été validée empiriquement via ffmpeg).", ex);
-        }
-    }
-
     private static string TempPath(string extension) =>
         Path.Combine(Path.GetTempPath(), $"datamosher-fixture-{Guid.NewGuid():N}.{extension}");
 
     private static string Inv(IFormattable value) => value.ToString(null, CultureInfo.InvariantCulture);
+}
+
+/// <summary>Résultat d'un décodage complet via <see cref="AviFixtures.Decode"/>.</summary>
+internal sealed record DecodeReport(int ExitCode, string Stderr, int ErrorLines, int DecodedFrames)
+{
+    /// <summary>Vrai si et seulement si le décodage n'a rien signalé —
+    /// l'oracle attendu pour un fichier SAIN, jamais pour un fichier bendé.</summary>
+    public bool Clean => ExitCode == 0 && Stderr.Length == 0;
 }
