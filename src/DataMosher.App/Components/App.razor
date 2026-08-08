@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <base href="/" />
+    <!-- Home.razor vit dans DataMosher.Ui ; les assets partagés (police,
+         tokens, coquille, JS générique) viennent de DataGlitchCore.Ui et
+         restent exposés sous _content/DataGlitchCore.Ui/, quel que soit le
+         nombre de RCL intermédiaires qui les référencent transitivement —
+         jamais en chemin nu (404 silencieux, cf. note DataBender.App). -->
+    <link rel="preload" href="@Assets["_content/DataGlitchCore.Ui/fonts/montserrat-latin.woff2"]" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="@Assets["_content/DataGlitchCore.Ui/app.css"]" />
+    <link rel="stylesheet" href="@Assets["_content/DataGlitchCore.Ui/chrome.css"]" />
+    <link rel="stylesheet" href="@Assets["DataMosher.App.styles.css"]" />
+    <ImportMap />
+    <link rel="icon" type="image/png" href="@Assets["favicon.png"]" />
+    <HeadOutlet />
+</head>
+
+<body>
+    <Routes />
+    <script src="@Assets["_content/DataGlitchCore.Ui/js/dataGlitch.js"]"></script>
+    <script src="_framework/blazor.web.js"></script>
+</body>
+
+</html>

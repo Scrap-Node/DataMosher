@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="DataMosher.Core.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Cœur partagé avec DataBender, consommé en sous-module git (voir
+         /DataGlitchCore à la racine du dépôt) plutôt qu'en paquet NuGet :
+         encore en co-développement actif, aucun cycle publier/consommer
+         souhaitable tant que ce cœur n'est pas stabilisé. -->
+    <ProjectReference Include="..\..\DataGlitchCore\src\DataGlitchCore.Core\DataGlitchCore.Core.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,56 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <!-- WinExe sous Windows : sans ça une fenêtre de console s'ouvre derrière
+         l'app. Sans effet ailleurs, mais conditionné pour rester explicite
+         (RuntimeIdentifier vide lors d'un build sans -r => Exe). -->
+    <OutputType Condition="$(RuntimeIdentifier.StartsWith('win'))">WinExe</OutputType>
+    <OutputType Condition="!$(RuntimeIdentifier.StartsWith('win'))">Exe</OutputType>
+    <TargetFramework>net9.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>DataMosher.Desktop</RootNamespace>
+
+    <!-- Windows : Photino.NET s'appuie sur WebView2 (Edge Chromium) comme
+         moteur de rendu interne, exactement comme WKWebView sur macOS.
+         WebView2Loader.dll est fourni par Photino.Native ; le runtime
+         WebView2 lui-même est déjà présent nativement sur Windows 11 et sur
+         la quasi-totalité des Windows 10 (installé avec Edge / Windows
+         Update) — rien à embarquer côté DataMosher. -->
+    <RuntimeIdentifiers>osx-arm64;osx-x64;win-x64;win-arm64</RuntimeIdentifiers>
+    <UseAppHost>true</UseAppHost>
+    <AssemblyName>DataMosher</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- API "brute" de Photino : une fenêtre qui charge une URL, sans le
+         pont JS Hybrid de Photino.Blazor — voir la note en tête de Program.cs
+         (identique à DataBender.Desktop, même contournement). -->
+    <PackageReference Include="Photino.NET" Version="4.0.16" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- L'UI (Home.razor + assets) vit dans la bibliothèque partagée
+         DataMosher.Ui, consommée aussi par DataMosher.App : aucune
+         duplication entre la version web et la version native. -->
+    <ProjectReference Include="..\DataMosher.Ui\DataMosher.Ui.csproj" />
+  </ItemGroup>
+
+  <!-- "dotnet publish" seul ne produit qu'un exécutable nu : macOS ne le
+       reconnaît pas comme une application (pas de LaunchServices, pas
+       d'icône). Cette cible assemble automatiquement DataMosher.app juste
+       après, uniquement pour une publication macOS auto-suffisante
+       (RuntimeIdentifier osx-*, self-contained activé), sans étape manuelle.
+       Le nom du bundle vient de $(AssemblyName), pas d'une valeur figée en
+       dur dans le script — voir bundle-mac-app.sh (généralisé par rapport à
+       la version DataBender, qui reste inchangée). -->
+  <Target Name="BuildMacAppBundle" AfterTargets="Publish"
+          Condition="$(RuntimeIdentifier.StartsWith('osx')) and $(SelfContained) == 'true'">
+    <!-- Invoqué via "sh script.sh" et non en exécution directe (./script.sh) :
+         macOS tue silencieusement (SIGKILL) l'exécution directe d'un script
+         fraîchement créé — passer par l'interpréteur, lui déjà "de confiance",
+         contourne ce blocage. -->
+    <Exec Command="sh &quot;$(MSBuildProjectDirectory)/bundle-mac-app.sh&quot; &quot;$(PublishDir)&quot; &quot;$(MSBuildProjectDirectory)/Info.plist&quot; &quot;$(AssemblyName)&quot;" />
+  </Target>
+
+</Project>

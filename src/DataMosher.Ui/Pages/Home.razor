@@ -1,0 +1,36 @@
+@page "/"
+@* Squelette : la timeline de frames, la sélection d'I-frames et l'aperçu
+   avant/après arrivent avec l'étape UI de DataMosher (voir le plan). Cette
+   page n'utilise que des classes déjà définies dans chrome.css
+   (_content/DataGlitchCore.Ui/chrome.css) — elle sert aussi de test de
+   fumée pour l'extraction de la coquille partagée. *@
+
+<div class="studio">
+    <aside class="rig">
+        <div class="brand">
+            <h1>Data<em>Mosher</em></h1>
+            <div class="sub">Datamoshing vidéo</div>
+        </div>
+
+        <div class="modules">
+            @* Import, sélection de frames, export : modules repliables à venir. *@
+        </div>
+
+        <div class="deck">
+            <button class="strike" disabled>Exporter</button>
+        </div>
+    </aside>
+
+    <div class="stage">
+        <div class="blank">
+            <div>
+                <h2>Aucune vidéo chargée</h2>
+                <p>
+                    Charge un fichier AVI/MPEG-4 (ou une source à transcoder) pour
+                    parcourir ses frames, supprimer des I-frames et dupliquer des
+                    P-frames.
+                </p>
+            </div>
+        </div>
+    </div>
+</div>

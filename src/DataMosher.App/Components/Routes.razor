@@ -1,0 +1,9 @@
+@* Home.razor vit dans la bibliothèque partagée DataMosher.Ui (consommée par
+   l'app web et l'app desktop) : sans AdditionalAssemblies, le Router ne
+   scanne que l'assembly de Program et ne trouve jamais la route "/". *@
+<Router AppAssembly="typeof(Program).Assembly" AdditionalAssemblies="new[] { typeof(DataMosher.Ui.Pages.Home).Assembly }">
+    <Found Context="routeData">
+        <RouteView RouteData="routeData" DefaultLayout="typeof(Layout.MainLayout)" />
+        <FocusOnNavigate RouteData="routeData" Selector="h1" />
+    </Found>
+</Router>
