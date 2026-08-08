@@ -36,6 +36,22 @@
     <ProjectReference Include="..\DataMosher.Ui\DataMosher.Ui.csproj" />
   </ItemGroup>
 
+  <!-- Copie les binaires ffmpeg/ffprobe embarqués (voir tools/ffmpeg/ —
+       LGPL uniquement, récupérés via fetch-ffmpeg.sh, jamais versionnés
+       dans le dépôt) sous "ffmpeg-bin/" dans la sortie, uniquement pour le
+       RID publié : FfmpegRunner.Resolve() les y cherche en premier, avant
+       le repli sur le PATH (scénario dev, sans -r). N'ajoute rien si
+       fetch-ffmpeg.sh n'a pas encore tourné pour ce RID — le repli PATH
+       reste alors le seul chemin, silencieusement. -->
+  <ItemGroup Condition="Exists('$(MSBuildProjectDirectory)/../../tools/ffmpeg/$(RuntimeIdentifier)')">
+    <FfmpegBinary Include="$(MSBuildProjectDirectory)/../../tools/ffmpeg/$(RuntimeIdentifier)/**/*" />
+    <None Include="@(FfmpegBinary)">
+      <Link>ffmpeg-bin/%(RecursiveDir)%(Filename)%(Extension)</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </None>
+  </ItemGroup>
+
   <!-- "dotnet publish" seul ne produit qu'un exécutable nu : macOS ne le
        reconnaît pas comme une application (pas de LaunchServices, pas
        d'icône). Cette cible assemble automatiquement DataMosher.app juste

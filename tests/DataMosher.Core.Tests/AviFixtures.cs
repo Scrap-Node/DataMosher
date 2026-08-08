@@ -47,6 +47,23 @@ internal static class AviFixtures
         return RunFfmpegToFile(args, extension: "avi");
     }
 
+    /// <summary>Une source "quelconque" pour tester l'import — MP4/mpeg4
+    /// natif, délibérément PAS un AVI, pour prouver que
+    /// <see cref="FfmpegImport"/> accepte bien autre chose que le format
+    /// cible (le workflow "à l'Avidemux" du plan). Encodeur natif mpeg4,
+    /// jamais libx264 : cohérent avec le reste du dépôt qui n'a besoin
+    /// d'aucun codec GPL, même côté outillage de test.</summary>
+    public static byte[] GenerateMp4Source(int frameCount = 20, int width = 160, int height = 120, int fps = 10)
+    {
+        double duration = frameCount / (double)fps;
+        string[] args =
+        [
+            "-f", "lavfi", "-i", $"testsrc=duration={Inv(duration)}:size={width}x{height}:rate={fps}",
+            "-c:v", "mpeg4",
+        ];
+        return RunFfmpegToFile(args, extension: "mp4");
+    }
+
     /// <summary>
     /// Décode le fichier avec "ffmpeg -v error -f null -" et renvoie sa
     /// sortie d'erreur — vide si et seulement si le décodage n'a signalé

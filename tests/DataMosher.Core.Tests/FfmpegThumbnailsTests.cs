@@ -1,0 +1,50 @@
+namespace DataMosher.Core.Tests;
+
+public class FfmpegThumbnailsTests
+{
+    [Fact]
+    public async Task ExtractFrameAsync_Writes_A_Valid_Jpeg_File()
+    {
+        var runner = FfmpegRunner.Resolve(Directory.CreateTempSubdirectory("datamosher-noembed-").FullName);
+        string source = Path.Combine(Path.GetTempPath(), $"datamosher-thumb-src-{Guid.NewGuid():N}.avi");
+        File.WriteAllBytes(source, AviFixtures.Generate(frameCount: 20, gopSize: 5));
+        string output = Path.Combine(Path.GetTempPath(), $"datamosher-thumb-{Guid.NewGuid():N}.jpg");
+
+        try
+        {
+            await FfmpegThumbnails.ExtractFrameAsync(runner, source, timestamp: 1.0, output);
+
+            var bytes = await File.ReadAllBytesAsync(output);
+            Assert.True(bytes.Length > 0);
+            Assert.Equal(0xFF, bytes[0]);
+            Assert.Equal(0xD8, bytes[1]); // en-tête JPEG (SOI)
+        }
+        finally
+        {
+            File.Delete(source);
+            File.Delete(output);
+        }
+    }
+
+    [Fact]
+    public async Task ExtractFrameAsync_Creates_Missing_Output_Directories()
+    {
+        var runner = FfmpegRunner.Resolve(Directory.CreateTempSubdirectory("datamosher-noembed-").FullName);
+        string source = Path.Combine(Path.GetTempPath(), $"datamosher-thumb-src-{Guid.NewGuid():N}.avi");
+        File.WriteAllBytes(source, AviFixtures.Generate(frameCount: 20, gopSize: 5));
+        string nestedDir = Path.Combine(Path.GetTempPath(), $"datamosher-thumb-dir-{Guid.NewGuid():N}", "nested");
+        string output = Path.Combine(nestedDir, "thumb.jpg");
+
+        try
+        {
+            await FfmpegThumbnails.ExtractFrameAsync(runner, source, timestamp: 0.5, output);
+            Assert.True(File.Exists(output));
+        }
+        finally
+        {
+            File.Delete(source);
+            if (Directory.Exists(Path.GetDirectoryName(nestedDir)))
+                Directory.Delete(Path.GetDirectoryName(nestedDir)!, recursive: true);
+        }
+    }
+}

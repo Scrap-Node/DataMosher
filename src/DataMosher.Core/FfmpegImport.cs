@@ -1,0 +1,49 @@
+using System.Globalization;
+
+namespace DataMosher.Core;
+
+/// <summary>Réglages d'import/transcodage. Le GOP est le seul réglage que le
+/// plan expose côté UI : "GOP court = plus d'I-frames = plus de matière à
+/// moshér".</summary>
+public sealed record ImportOptions
+{
+    public int GopSize { get; init; } = 12;
+
+    /// <summary><c>-qscale:v</c> : 1 (meilleure qualité) .. 31 (pire).</summary>
+    public int Quality { get; init; } = 5;
+}
+
+/// <summary>
+/// Transcode une source quelconque en AVI/MPEG-4 Part 2 (Xvid) — workflow
+/// "à l'Avidemux" du plan : n'importe quelle source en entrée, un seul
+/// format à parser/écrire ensuite (<see cref="AviIndex"/>/<see cref="AviWriter"/>).
+/// </summary>
+public static class FfmpegImport
+{
+    public static async Task ImportAsync(
+        FfmpegRunner runner, string sourcePath, string outputPath, ImportOptions options, CancellationToken ct = default)
+    {
+        var result = await runner.RunFfmpegAsync(
+        [
+            "-y", "-hide_banner", "-loglevel", "error",
+            "-i", sourcePath,
+            "-c:v", "mpeg4", "-vtag", "XVID",
+            "-g", options.GopSize.ToString(CultureInfo.InvariantCulture),
+            "-qscale:v", options.Quality.ToString(CultureInfo.InvariantCulture),
+            // Sans piste audio : AviWriter refuse de toute façon les fichiers
+            // avec audio (désynchronisation à l'édition, voir AviWriter) —
+            // inutile de la transcoder pour la jeter à la première édition.
+            // Ça règle aussi le problème à la racine pour le flux normal
+            // (import → édition → export) : un fichier fraîchement importé
+            // n'a jamais d'audio, donc jamais ce refus.
+            "-an",
+            outputPath,
+        ], ct).ConfigureAwait(false);
+
+        if (!result.Success)
+        {
+            throw new InvalidOperationException(
+                $"Échec du transcodage import (code {result.ExitCode}) :\n{result.StandardError}");
+        }
+    }
+}

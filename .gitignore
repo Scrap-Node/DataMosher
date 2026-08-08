@@ -2,3 +2,11 @@ bin/
 obj/
 *.user
 .DS_Store
+
+# Binaires ffmpeg embarqués : trop gros pour git, reproductibles à la
+# demande via tools/ffmpeg/fetch-ffmpeg.sh (voir tools/ffmpeg/README.md).
+tools/ffmpeg/osx-arm64/
+tools/ffmpeg/osx-x64/
+tools/ffmpeg/win-x64/
+tools/ffmpeg/win-arm64/
+tools/ffmpeg/LICENSE-LGPLv3.txt
