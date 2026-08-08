@@ -51,7 +51,9 @@ public sealed class AviFormatException : Exception
 /// </summary>
 public static class AviIndex
 {
-    private const uint AviifKeyframe = 0x10;
+    /// <summary>Bit AVIIF_KEYFRAME d'un enregistrement idx1 — partagé avec
+    /// <see cref="AviWriter"/>, qui doit reconstruire les mêmes drapeaux.</summary>
+    internal const uint AviifKeyframe = 0x10;
     private static readonly byte[] VopStartCode = [0x00, 0x00, 0x01, 0xB6];
 
     public static IReadOnlyList<VideoFrame> Parse(FileBuffer buffer)
