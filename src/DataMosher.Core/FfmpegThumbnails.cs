@@ -29,6 +29,11 @@ public static class FfmpegThumbnails
             "-ss", timestamp.ToString(CultureInfo.InvariantCulture),
             "-i", sourcePath,
             "-frames:v", "1", "-q:v", "3",
+            // Forcé plutôt que deviné depuis l'extension : les chemins de
+            // FrameCache n'en portent aucune (générique, pas censé savoir
+            // que c'est un JPEG) — sans "-f", ffmpeg refuse "faute de savoir
+            // choisir un format de sortie".
+            "-f", "image2",
             outputJpegPath,
         ], ct).ConfigureAwait(false);
 
@@ -36,6 +41,37 @@ public static class FfmpegThumbnails
         {
             throw new InvalidOperationException(
                 $"Échec de l'extraction de vignette (code {result.ExitCode}) :\n{result.StandardError}");
+        }
+    }
+
+    /// <summary>
+    /// Extrait la frame à l'INDICE DÉCODÉ <paramref name="frameIndex"/>
+    /// (0-based) de <paramref name="sourcePath"/> — précis à la frame près,
+    /// contrairement à <see cref="ExtractFrameAsync"/> qui saute aux
+    /// keyframes. Décode depuis le début à chaque appel (pas de "-ss") :
+    /// plus lent sur un long flux, mais correct par construction, et c'est
+    /// justement la précision qui compte pour l'aperçu avant/après d'un
+    /// fichier moshé — se tromper de frame y montrerait la mauvaise bavure.
+    /// </summary>
+    public static async Task ExtractFrameByIndexAsync(
+        FfmpegRunner runner, string sourcePath, int frameIndex, string outputJpegPath, CancellationToken ct = default)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(outputJpegPath) is { Length: > 0 } dir ? dir : ".");
+
+        var result = await runner.RunFfmpegAsync(
+        [
+            "-y", "-hide_banner", "-loglevel", "error",
+            "-i", sourcePath,
+            "-vf", $"select='eq(n\\,{frameIndex.ToString(CultureInfo.InvariantCulture)})'",
+            "-vsync", "0", "-frames:v", "1", "-q:v", "3",
+            "-f", "image2", // voir la même note dans ExtractFrameAsync
+            outputJpegPath,
+        ], ct).ConfigureAwait(false);
+
+        if (!result.Success)
+        {
+            throw new InvalidOperationException(
+                $"Échec de l'extraction de vignette par indice (code {result.ExitCode}) :\n{result.StandardError}");
         }
     }
 }

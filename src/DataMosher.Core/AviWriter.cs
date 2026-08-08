@@ -94,13 +94,27 @@ public static class AviWriter
         return result;
     }
 
+    /// <summary>Numéros de frame D'ORIGINE, dans l'ORDRE DE SORTIE — une
+    /// entrée par chunk qui apparaîtra réellement dans le rendu (les frames
+    /// supprimées n'y figurent pas, les frames dupliquées y figurent
+    /// plusieurs fois). Sert à faire correspondre une position dans le
+    /// fichier moshé à la frame d'origine qu'elle représente (aperçu à la
+    /// tête de lecture côté UI) sans reconstruire tout le fichier pour le
+    /// savoir.</summary>
+    public static IReadOnlyList<int> MapToOutputFrameNumbers(IReadOnlyList<VideoFrame> frames, MoshScript script) =>
+        Fold(frames, script.EffectivePlan(), f => f.Number);
+
     /// <summary>Déroule le plan effectif sur la liste de frames d'origine,
     /// dans l'ordre : chaque frame produit 0 (supprimée), 1 (inchangée) ou
     /// N (dupliquée ×N) occurrences dans la sortie.</summary>
     private static List<VideoFrame> BuildOutputSequence(
-        IReadOnlyList<VideoFrame> frames, IReadOnlyDictionary<int, MoshOperation> plan)
+        IReadOnlyList<VideoFrame> frames, IReadOnlyDictionary<int, MoshOperation> plan) =>
+        Fold(frames, plan, f => f);
+
+    private static List<T> Fold<T>(
+        IReadOnlyList<VideoFrame> frames, IReadOnlyDictionary<int, MoshOperation> plan, Func<VideoFrame, T> select)
     {
-        var outputs = new List<VideoFrame>(frames.Count);
+        var result = new List<T>(frames.Count);
         foreach (var frame in frames)
         {
             if (plan.TryGetValue(frame.Number, out var op))
@@ -110,13 +124,13 @@ public static class AviWriter
                     case DeleteFrame:
                         continue;
                     case DuplicateFrame dup:
-                        for (int i = 0; i < dup.Times; i++) outputs.Add(frame);
+                        for (int i = 0; i < dup.Times; i++) result.Add(select(frame));
                         continue;
                 }
             }
-            outputs.Add(frame);
+            result.Add(select(frame));
         }
-        return outputs;
+        return result;
     }
 
     /// <summary>Construit le chunk "LIST movi" complet (entête compris) et

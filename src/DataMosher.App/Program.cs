@@ -6,6 +6,12 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents();
 
+// InputFile passe par le circuit SignalR de Blazor Server : sans relever
+// cette limite (32 Ko par défaut), l'upload d'une vidéo échouerait bien
+// avant d'atteindre FfmpegImport.
+builder.Services.Configure<Microsoft.AspNetCore.SignalR.HubOptions>(o =>
+    o.MaximumReceiveMessageSize = 300 * 1024 * 1024);
+
 var app = builder.Build();
 
 // Configure the HTTP request pipeline.

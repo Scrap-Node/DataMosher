@@ -1,36 +1,204 @@
 @page "/"
-@* Squelette : la timeline de frames, la sélection d'I-frames et l'aperçu
-   avant/après arrivent avec l'étape UI de DataMosher (voir le plan). Cette
-   page n'utilise que des classes déjà définies dans chrome.css
-   (_content/DataGlitchCore.Ui/chrome.css) — elle sert aussi de test de
-   fumée pour l'extraction de la coquille partagée. *@
+@rendermode InteractiveServer
+@using DataMosher.Core
+
+<PageTitle>DataMosher</PageTitle>
 
 <div class="studio">
     <aside class="rig">
-        <div class="brand">
+        <header class="brand">
             <h1>Data<em>Mosher</em></h1>
             <div class="sub">Datamoshing vidéo</div>
-        </div>
+        </header>
 
         <div class="modules">
-            @* Import, sélection de frames, export : modules repliables à venir. *@
+            <section class="mod @Open(Sec.Fichier)">
+                <button type="button" class="mod-head" aria-expanded="@IsOpen(Sec.Fichier)" @onclick="() => Toggle(Sec.Fichier)">
+                    <span class="mod-title">Fichier</span>
+                    <svg class="chev" viewBox="0 0 16 16"><path d="M3 10.5 8 5.5l5 5" /></svg>
+                </button>
+                <div class="mod-body" hidden="@(!IsOpen(Sec.Fichier))">
+                    <div class="drop">
+                        <InputFile id="videoPicker" OnChange="OnFileSelected" accept="video/*,.avi,.mp4,.mov,.mkv" disabled="@_importing" />
+                        <label for="videoPicker">@(_importing ? "Import en cours…" : "Charger une vidéo")</label>
+                    </div>
+
+                    @if (_error is not null)
+                    {
+                        <div class="alert">@_error</div>
+                    }
+
+                    @if (_buffer is not null && _frames is not null)
+                    {
+                        <div class="meta">
+                            <span class="name">@_fileName</span>
+                            <span class="spec">@_frames.Count frames · @_frames.Count(f => f.IsKeyframe) I-frames</span>
+                            @if (_buffer.Truncated)
+                            {
+                                <span class="warn">Tronqué au cap RAM</span>
+                            }
+                        </div>
+                    }
+
+                    <div class="ctl">
+                        <div class="ctl-top">
+                            <span class="ctl-name">GOP à l'import</span>
+                            <span class="ctl-val">@_importGop</span>
+                        </div>
+                        <div class="sld">
+                            <span class="lim">2</span>
+                            <input type="range" min="2" max="60" step="1" style="--pct:@Pct(_importGop, 2, 60)"
+                                   @bind="_importGop" @bind:event="oninput" />
+                            <span class="lim">60</span>
+                        </div>
+                        <div class="note">GOP court = plus d'I-frames = plus de matière à moshér.</div>
+                    </div>
+                </div>
+            </section>
+
+            @if (_frames is not null)
+            {
+                <section class="mod @Open(Sec.Selection)">
+                    <button type="button" class="mod-head" aria-expanded="@IsOpen(Sec.Selection)" @onclick="() => Toggle(Sec.Selection)">
+                        <span class="mod-title">Sélection</span>
+                        <svg class="chev" viewBox="0 0 16 16"><path d="M3 10.5 8 5.5l5 5" /></svg>
+                    </button>
+                    <div class="mod-body" hidden="@(!IsOpen(Sec.Selection))">
+                        <div class="ctl">
+                            <div class="ctl-top">
+                                <span class="ctl-name">Frame courante</span>
+                                <span class="ctl-val">@_currentFrame / @(_frames.Count - 1)</span>
+                            </div>
+                            <div class="note">
+                                @if (CurrentFrameInfo is { } info)
+                                {
+                                    <text>Type @(info.IsKeyframe ? "I" : "P")@(CurrentFrameOp switch
+                                    {
+                                        DeleteFrame => " · supprimée",
+                                        DuplicateFrame d => $" · dupliquée ×{d.Times}",
+                                        _ => ""
+                                    })</text>
+                                }
+                            </div>
+                        </div>
+
+                        @if (CurrentFrameInfo is { IsKeyframe: true })
+                        {
+                            <button class="strike" @onclick="ToggleDeleteCurrentAsync">
+                                @(CurrentFrameOp is DeleteFrame ? "Restaurer cette I-frame" : "Supprimer cette I-frame")
+                            </button>
+                        }
+                        else if (CurrentFrameInfo is { IsKeyframe: false })
+                        {
+                            <div class="ctl">
+                                <div class="ctl-top">
+                                    <span class="ctl-name">Duplication</span>
+                                    <span class="ctl-val">×@_duplicateTimes</span>
+                                </div>
+                                <div class="sld">
+                                    <span class="lim">2</span>
+                                    <input type="range" min="2" max="40" step="1" style="--pct:@Pct(_duplicateTimes, 2, 40)"
+                                           @bind="_duplicateTimes" @bind:event="oninput" />
+                                    <span class="lim">40</span>
+                                </div>
+                            </div>
+                            <button class="strike" @onclick="ApplyDuplicateAsync">Dupliquer cette P-frame</button>
+                            @if (CurrentFrameOp is not null)
+                            {
+                                <div class="row">
+                                    <button @onclick="ClearCurrentEditAsync">Restaurer</button>
+                                </div>
+                            }
+                        }
+
+                        <div class="note">
+                            Clic sur la timeline : déplace la tête de lecture. Clic sur une I-frame (ambre) :
+                            bascule sa suppression. Molette pour zoomer, <kbd>maj</kbd>+molette pour défiler.
+                        </div>
+                    </div>
+                </section>
+            }
         </div>
 
-        <div class="deck">
-            <button class="strike" disabled>Exporter</button>
-        </div>
+        @if (_frames is not null)
+        {
+            <div class="deck">
+                <button class="strike" @onclick="ExportAsync">Exporter</button>
+                <div class="row">
+                    <button @onclick="UndoAsync" disabled="@(!_script.CanUndo)">Undo</button>
+                    <button @onclick="RedoAsync" disabled="@(!_script.CanRedo)">Redo</button>
+                    <button @onclick="ResetScriptAsync" disabled="@(!_script.CanUndo)">Reset</button>
+                </div>
+                <div class="readout">
+                    <div>@(_previewBusy ? "Rendu de l'aperçu…" : "Prêt.")</div>
+                    <div class="tally">@_script.Applied.Count édition(s)</div>
+                </div>
+            </div>
+        }
     </aside>
 
-    <div class="stage">
-        <div class="blank">
-            <div>
-                <h2>Aucune vidéo chargée</h2>
-                <p>
-                    Charge un fichier AVI/MPEG-4 (ou une source à transcoder) pour
-                    parcourir ses frames, supprimer des I-frames et dupliquer des
-                    P-frames.
-                </p>
+    <main class="stage">
+        @if (_frames is null)
+        {
+            <div class="blank">
+                <div>
+                    <h2>Aucune vidéo chargée</h2>
+                    <p>
+                        Charge un fichier vidéo (transcodé automatiquement en AVI/MPEG-4 à l'import). Parcours
+                        ensuite la timeline, supprime des I-frames pour provoquer la bavure classique, ou
+                        duplique des P-frames pour un effet de bloom.
+                    </p>
+                </div>
             </div>
-        </div>
-    </div>
+        }
+        else
+        {
+            <section class="viz">
+                <div class="viewbar">
+                    <div class="overview" id="dmOverview" title="Cliquer ou glisser pour déplacer la vue">
+                        <canvas id="overviewCanvas"></canvas>
+                        <div class="ov-window" id="dmOvWindow"></div>
+                        <div class="ov-head" id="dmOvHead"></div>
+                    </div>
+                    <div class="zoomctl">
+                        <span class="axis">@SpanLabel visibles · ×@_view.Magnification.ToString("0.#")</span>
+                        <button @onclick="ZoomOut" disabled="@_view.IsFull" title="Dézoomer">–</button>
+                        <button @onclick="ZoomIn" title="Zoomer">+</button>
+                        <button @onclick="ZoomAll" disabled="@_view.IsFull" title="Voir toute la timeline">Tout</button>
+                    </div>
+                </div>
+
+                <div class="lane">
+                    <div class="lane-head">
+                        <span class="tag">Timeline</span>
+                        <span class="axis">un tic = une frame</span>
+                    </div>
+                    <div class="screen">
+                        <canvas id="timelineCanvas"></canvas>
+                        <div class="playhead" id="timelinePlayhead"></div>
+                    </div>
+                </div>
+
+                <div class="lanes mosh-lanes" id="dmLanes">
+                    <div class="lane">
+                        <div class="lane-head"><span class="tag">Original</span></div>
+                        <div class="screen mosh-image">
+                            <img id="origImage" alt="Frame originale" />
+                        </div>
+                    </div>
+                    <div class="lane">
+                        <div class="lane-head"><span class="tag">Moshé</span></div>
+                        <div class="screen mosh-image">
+                            <img id="moshImage" alt="Frame moshée" />
+                        </div>
+                    </div>
+                </div>
+
+                <div class="foot">
+                    <span class="tag">@_script.Applied.Count opération(s) appliquée(s)</span>
+                    <span class="keys"><kbd>clic droit</kbd> inverser l'ordre des écrans</span>
+                </div>
+            </section>
+        }
+    </main>
 </div>

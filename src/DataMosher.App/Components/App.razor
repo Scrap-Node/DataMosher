@@ -22,6 +22,10 @@
 <body>
     <Routes />
     <script src="@Assets["_content/DataGlitchCore.Ui/js/dataGlitch.js"]"></script>
+    <!-- Chargé APRÈS le squelette partagé : étend window.dataGlitch avec
+         render()/toggle()/swap()/reset() et le rendu de la timeline de
+         frames — voir le commentaire "À FOURNIR" dans dataGlitch.js. -->
+    <script src="@Assets["_content/DataMosher.Ui/js/dataMosher.js"]"></script>
     <script src="_framework/blazor.web.js"></script>
 </body>
 

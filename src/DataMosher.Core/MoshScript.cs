@@ -87,6 +87,20 @@ public sealed class MoshScript
     }
 
     /// <summary>
+    /// Hex court et stable, dérivé du contenu de <see cref="Applied"/> — sert
+    /// de clé de cache pour l'aperçu moshé (voir <see cref="FrameCache"/>) :
+    /// deux scripts avec la même suite d'opérations doivent réutiliser le
+    /// même aperçu déjà rendu, sans dépendre de l'identité de l'objet ni de
+    /// <see cref="object.GetHashCode"/> (non stable, non conçu pour ça).
+    /// </summary>
+    public string ComputeHash()
+    {
+        string text = string.Join(';', _applied);
+        byte[] hash = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(text));
+        return Convert.ToHexStringLower(hash)[..16];
+    }
+
+    /// <summary>
     /// Réduit la liste ordonnée en un plan effectif par frame d'origine : la
     /// dernière opération sur une frame donnée l'emporte, et un
     /// <see cref="ClearFrame"/> retire l'entrée plutôt que d'en ajouter une

@@ -47,4 +47,37 @@ public class FfmpegThumbnailsTests
                 Directory.Delete(Path.GetDirectoryName(nestedDir)!, recursive: true);
         }
     }
+
+    [Fact]
+    public async Task ExtractFrameByIndexAsync_Extracts_Distinct_Frames_At_Different_Indices()
+    {
+        var runner = FfmpegRunner.Resolve(Directory.CreateTempSubdirectory("datamosher-noembed-").FullName);
+        string source = Path.Combine(Path.GetTempPath(), $"datamosher-thumb-src-{Guid.NewGuid():N}.avi");
+        File.WriteAllBytes(source, AviFixtures.Generate(frameCount: 20, gopSize: 5));
+        string outputA = Path.Combine(Path.GetTempPath(), $"datamosher-thumb-a-{Guid.NewGuid():N}.jpg");
+        string outputB = Path.Combine(Path.GetTempPath(), $"datamosher-thumb-b-{Guid.NewGuid():N}.jpg");
+
+        try
+        {
+            await FfmpegThumbnails.ExtractFrameByIndexAsync(runner, source, frameIndex: 0, outputA);
+            await FfmpegThumbnails.ExtractFrameByIndexAsync(runner, source, frameIndex: 10, outputB);
+
+            var bytesA = await File.ReadAllBytesAsync(outputA);
+            var bytesB = await File.ReadAllBytesAsync(outputB);
+            Assert.Equal(0xFF, bytesA[0]);
+            Assert.Equal(0xD8, bytesA[1]);
+            // testsrc change visiblement avec le temps : deux indices très
+            // éloignés doivent produire des JPEG différents, pas juste "un
+            // fichier existe" — sinon un bug qui extrairait toujours la
+            // même frame (ex. "-frames:v 1" sans le bon filtre) passerait
+            // inaperçu.
+            Assert.NotEqual(bytesA, bytesB);
+        }
+        finally
+        {
+            File.Delete(source);
+            File.Delete(outputA);
+            File.Delete(outputB);
+        }
+    }
 }

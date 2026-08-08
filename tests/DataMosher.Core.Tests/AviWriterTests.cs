@@ -111,6 +111,33 @@ public class AviWriterTests
         Assert.Equal((uint)(output.Length - 8), riffSize);
     }
 
+    [Fact]
+    public void MapToOutputFrameNumbers_Reflects_Deletions_And_Duplications()
+    {
+        var bytes = AviFixtures.Generate(frameCount: 6, gopSize: 5); // I,P,P,P,P,I
+        var buffer = FileBuffer.FromBytes("x.avi", bytes);
+        var frames = AviIndex.Parse(buffer);
+        var script = new MoshScript();
+        script.Apply(new DeleteFrame(1));
+        script.Apply(new DuplicateFrame(2, 3));
+
+        var mapped = AviWriter.MapToOutputFrameNumbers(frames, script);
+
+        Assert.Equal([0, 2, 2, 2, 3, 4, 5], mapped);
+    }
+
+    [Fact]
+    public void MapToOutputFrameNumbers_On_An_Empty_Script_Is_The_Identity()
+    {
+        var bytes = AviFixtures.Generate(frameCount: 6, gopSize: 5);
+        var buffer = FileBuffer.FromBytes("x.avi", bytes);
+        var frames = AviIndex.Parse(buffer);
+
+        var mapped = AviWriter.MapToOutputFrameNumbers(frames, new MoshScript());
+
+        Assert.Equal(frames.Select(f => f.Number), mapped);
+    }
+
     private static string ReadFourCc(byte[] data, int pos) =>
         System.Text.Encoding.ASCII.GetString(data, pos, 4);
 }
