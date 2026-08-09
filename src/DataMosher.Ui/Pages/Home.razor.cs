@@ -19,10 +19,18 @@ public partial class Home : IDisposable
     private FileBuffer? _buffer;
     private IReadOnlyList<VideoFrame>? _frames;
     private MoshScript _script = new();
+    private OperationJournal? _journal;
     private string? _sourceAviPath;
     private string? _fileName;
     private FrameCache? _origCache;
     private FrameCache? _moshCache;
+
+    // Chemin roulant UNIQUE pour l'AVI moshé rendu, plutôt qu'un fichier par
+    // état distinct visité (le montage seul avait déjà quelques états ; une
+    // fois la destruction d'octets dans la boucle, chaque passe produirait
+    // un nouvel AVI complet sans jamais en jeter aucun). Re-rendu seulement
+    // quand le hash combiné change.
+    private string? _lastRenderedHash;
 
     private int _currentFrame;
     private ViewWindow _view = ViewWindow.Full;
@@ -36,9 +44,26 @@ public partial class Home : IDisposable
     private int _importGop = 12;
     private int _duplicateTimes = 8;
 
+    // ---------- destruction d'octets ----------
+
+    private readonly DestructionOptions _destOpts = new();
+    private int _densityPct = 30;
+    private int _destBlockSize = 64;
+    private int _xorMask = 0xFF;
+    private int _fixedVal = 0xFF;
+    private bool _seedFixed;
+    private int _seedValue = 1234;
+    private FrameScope _destScope = FrameScope.All;
+
+    // Quelles frames une région destructible a réellement touchées, tenu à
+    // jour PAR ACTION (Détruire/Annuler/Refaire/Reset), jamais recalculé à
+    // chaque redraw : un balayage de tout l'historique à chaque zoom/pan
+    // serait O(frames × edits) pour rien.
+    private bool[]? _bentFrames;
+
     // ---------- repli des modules ----------
 
-    private enum Sec { Fichier, Selection }
+    private enum Sec { Fichier, Selection, Destruction }
 
     private readonly HashSet<Sec> _collapsed = new();
 
@@ -94,6 +119,9 @@ public partial class Home : IDisposable
             _sourceAviPath = aviPath;
             _fileName = file.Name;
             _script = new MoshScript();
+            _journal = new OperationJournal(buffer);
+            _bentFrames = new bool[frames.Count];
+            _lastRenderedHash = null;
             _currentFrame = 0;
             _view = ViewWindow.Full;
             _origCache = new FrameCache(Path.Combine(_sessionDir, "cache-orig"));
@@ -108,6 +136,8 @@ public partial class Home : IDisposable
             _error = $"Import impossible : {ex.Message}";
             _buffer = null;
             _frames = null;
+            _journal = null;
+            _bentFrames = null;
         }
         finally
         {
@@ -196,6 +226,112 @@ public partial class Home : IDisposable
         }
     }
 
+    // ---------- destruction d'octets (couche séparée du montage : son propre
+    // historique, ses propres boutons — jamais mélangée à _script) ----------
+
+    /// <summary>Masque courant, pour l'aperçu ("N région(s)...") ET pour la
+    /// passe elle-même : reconstruit à chaque appel plutôt que mis en cache,
+    /// pour refléter tout de suite un changement de portée ou de frame
+    /// courante.</summary>
+    private DestructionMask? DestMask => _frames is null ? null : AviRegions.Build(_frames, _destScope, _currentFrame);
+
+    private bool CanDestroy => DestMask is { Regions.Count: > 0 };
+
+    private string DestructionReadout
+    {
+        get
+        {
+            var mask = DestMask;
+            if (mask is null || mask.Regions.Count == 0) return "Rien à détruire dans cette portée.";
+            int blocks = mask.Regions.Sum(r => (r.Length + Math.Max(1, _destBlockSize) - 1) / Math.Max(1, _destBlockSize));
+            return $"{mask.Regions.Count} région(s) · {Fmt(mask.TotalBytes)} · ~{blocks} bloc(s) candidat(s)";
+        }
+    }
+
+    private async Task ApplyDestructionAsync()
+    {
+        if (_buffer is null || _frames is null || _journal is null) return;
+        var mask = DestMask;
+        if (mask is null || mask.Regions.Count == 0) return;
+
+        _destOpts.Density = _densityPct / 100.0;
+        _destOpts.BlockSize = Math.Clamp(_destBlockSize, 1, 512);
+        _destOpts.Seed = _seedFixed ? _seedValue : null;
+        _destOpts.XorMask = (byte)_xorMask;
+        _destOpts.FixedValue = (byte)_fixedVal;
+
+        var batch = DestructionEngine.BuildBatch(_buffer, _destOpts, mask);
+        if (batch.EditCount == 0) return; // densité trop basse pour cette portée : rien à faire
+
+        _journal.Apply(batch);
+        MarkBentFramesInto(_bentFrames!, batch); // additif : Apply ne fait qu'ajouter à l'historique
+        _redraw = true;
+        await RefreshPreviewImagesAsync();
+    }
+
+    private async Task UndoDestructionAsync()
+    {
+        if (_journal is null) return;
+        _journal.Undo();
+        RecomputeBentFrames(); // un undo peut retirer la SEULE marque d'une frame : pas additif, on refait tout depuis l'historique restant
+        _redraw = true;
+        await RefreshPreviewImagesAsync();
+    }
+
+    private async Task RedoDestructionAsync()
+    {
+        if (_journal is null) return;
+        _journal.Redo();
+        RecomputeBentFrames();
+        _redraw = true;
+        await RefreshPreviewImagesAsync();
+    }
+
+    private async Task ResetDestructionAsync()
+    {
+        _journal?.ResetAll(); // remet aussi le buffer à l'original — sans ça, un buffer bendé resterait bendé avec un historique vide
+        RecomputeBentFrames();
+        _redraw = true;
+        await RefreshPreviewImagesAsync();
+    }
+
+    private void MarkBentFramesInto(bool[] marks, DestructionBatch batch)
+    {
+        if (_frames is null) return;
+        foreach (var edit in batch.Edits)
+        {
+            var owner = _frames.FirstOrDefault(f => edit.Offset >= f.DestroyableStart && edit.Offset < f.DestroyableStart + f.DestroyableLength);
+            if (owner is not null) marks[owner.Number] = true;
+        }
+    }
+
+    private void RecomputeBentFrames()
+    {
+        if (_frames is null || _journal is null) { _bentFrames = null; return; }
+        var marks = new bool[_frames.Count];
+        foreach (var batch in _journal.History) MarkBentFramesInto(marks, batch);
+        _bentFrames = marks;
+    }
+
+    private static string OperatorLabel(DestructionOperator op) => op switch
+    {
+        DestructionOperator.Zero => "Zéro (trous)",
+        DestructionOperator.Fixed => "Valeur fixe",
+        DestructionOperator.Xor => "XOR (bruit réversible)",
+        DestructionOperator.BitShift => "Rotation de bits",
+        DestructionOperator.Reverse => "Inversion du bloc",
+        DestructionOperator.ShiftBlock => "Écho / traînée",
+        DestructionOperator.DuplicateBlock => "Répétition de motif",
+        _ => op.ToString(),
+    };
+
+    private static string Fmt(long bytes)
+    {
+        if (bytes < 1024) return $"{bytes} o";
+        if (bytes < 1024 * 1024) return $"{bytes / 1024.0:0.0} Ko";
+        return $"{bytes / (1024.0 * 1024.0):0.0} Mo";
+    }
+
     // ---------- aperçu avant/après ----------
 
     private async Task RefreshPreviewImagesAsync()
@@ -226,16 +362,23 @@ public partial class Home : IDisposable
             }
             else
             {
-                string hash = _script.ComputeHash();
+                // Hash combiné (montage + destruction d'octets) : le montage
+                // seul ne suffit plus depuis que la destruction peut changer
+                // le buffer sans toucher _script — voir ComputeCombinedHash.
+                string hash = ComputeCombinedHash();
                 string moshKey = $"{hash}-{outputIndex}";
                 if (!_moshCache.TryGet(moshKey, out string moshImgPath))
                 {
                     moshImgPath = _moshCache.Reserve(moshKey);
-                    string moshedAviPath = Path.Combine(_sessionDir, $"mosh-{hash}.avi");
-                    if (!File.Exists(moshedAviPath))
+                    // Chemin ROULANT unique : un fichier par état distinct
+                    // visité aurait accumulé un AVI complet à chaque passe de
+                    // destruction, jamais nettoyé avant la fin de session.
+                    string moshedAviPath = Path.Combine(_sessionDir, "mosh.avi");
+                    if (_lastRenderedHash != hash)
                     {
                         var bytes = AviWriter.Render(_buffer, _script);
                         await File.WriteAllBytesAsync(moshedAviPath, bytes);
+                        _lastRenderedHash = hash;
                     }
                     await FfmpegThumbnails.ExtractFrameByIndexAsync(_runner, moshedAviPath, outputIndex, moshImgPath);
                 }
@@ -276,6 +419,22 @@ public partial class Home : IDisposable
                 if (mapped[i] == candidate) return i;
 
         return mapped.Count > 0 ? 0 : -1;
+    }
+
+    /// <summary>Combine <see cref="MoshScript.ComputeHash"/> (le montage)
+    /// avec un hash du journal d'octets (la destruction) : les deux couches
+    /// modifient indépendamment ce que le rendu moshé doit montrer, la clé
+    /// de cache doit donc dépendre des deux — s'en tenir au seul
+    /// ComputeHash du script servirait un aperçu périmé dès qu'une passe de
+    /// destruction est appliquée sans toucher au montage.</summary>
+    private string ComputeCombinedHash() => $"{_script.ComputeHash()}-{ComputeJournalHash()}";
+
+    private string ComputeJournalHash()
+    {
+        if (_journal is null || !_journal.CanUndo) return "0";
+        string text = string.Join('|', _journal.History.Select(b => $"{b.Label};{b.FirstOffset};{b.LastOffset};{b.BytesChanged}"));
+        byte[] hash = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(text));
+        return Convert.ToHexStringLower(hash)[..16];
     }
 
     // ---------- zoom temporel (une frame = une unité) ----------
@@ -354,7 +513,8 @@ public partial class Home : IDisposable
                     _ => null,
                 };
             }
-            return new { n = f.Number, isKeyframe = f.IsKeyframe, edit };
+            bool bent = _bentFrames is not null && f.Number < _bentFrames.Length && _bentFrames[f.Number];
+            return new { n = f.Number, isKeyframe = f.IsKeyframe, edit, bent };
         }).ToArray();
 
         return new

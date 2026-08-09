@@ -1,5 +1,6 @@
 @page "/"
 @rendermode InteractiveServer
+@using DataGlitchCore.Core
 @using DataMosher.Core
 
 <PageTitle>DataMosher</PageTitle>
@@ -117,6 +118,143 @@
                         </div>
                     </div>
                 </section>
+
+                <section class="mod @Open(Sec.Destruction)">
+                    <button type="button" class="mod-head" aria-expanded="@IsOpen(Sec.Destruction)" @onclick="() => Toggle(Sec.Destruction)">
+                        <span class="mod-title">Destruction</span>
+                        <svg class="chev" viewBox="0 0 16 16"><path d="M3 10.5 8 5.5l5 5" /></svg>
+                    </button>
+                    <div class="mod-body" hidden="@(!IsOpen(Sec.Destruction))">
+                        <div class="ctl">
+                            <div class="ctl-top"><span class="ctl-name">Portée</span></div>
+                            <div class="pick">
+                                <select @bind="_destScope">
+                                    <option value="@FrameScope.All">Toutes les frames</option>
+                                    <option value="@FrameScope.KeyframesOnly">I-frames seulement</option>
+                                    <option value="@FrameScope.InterFramesOnly">P-frames seulement</option>
+                                    <option value="@FrameScope.CurrentFrame">Frame courante</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        <div class="ctl">
+                            <div class="ctl-top"><span class="ctl-name">Opérateur</span></div>
+                            <div class="pick">
+                                <select @bind="_destOpts.Operator">
+                                    @foreach (var op in Enum.GetValues<DestructionOperator>())
+                                    {
+                                        <option value="@op">@OperatorLabel(op)</option>
+                                    }
+                                </select>
+                            </div>
+                        </div>
+
+                        <div class="ctl">
+                            <div class="ctl-top">
+                                <span class="ctl-name">Densité</span>
+                                <span class="ctl-val">@_densityPct %</span>
+                            </div>
+                            <div class="sld">
+                                <span class="lim">0</span>
+                                <input type="range" min="0" max="100" step="1" style="--pct:@Pct(_densityPct, 0, 100)"
+                                       @bind="_densityPct" @bind:event="oninput" />
+                                <span class="lim">100</span>
+                            </div>
+                        </div>
+
+                        <div class="ctl">
+                            <div class="ctl-top">
+                                <span class="ctl-name">Taille de bloc</span>
+                                <span class="ctl-val">@_destBlockSize o</span>
+                            </div>
+                            <div class="sld">
+                                <span class="lim">1</span>
+                                <input type="range" min="1" max="512" step="1" style="--pct:@Pct(_destBlockSize, 1, 512)"
+                                       @bind="_destBlockSize" @bind:event="oninput" />
+                                <span class="lim">512</span>
+                            </div>
+                        </div>
+
+                        @if (_destOpts.Operator == DestructionOperator.Xor)
+                        {
+                            <div class="ctl">
+                                <div class="ctl-top">
+                                    <span class="ctl-name">Masque XOR</span>
+                                    <span class="ctl-val">0x@_xorMask.ToString("X2")</span>
+                                </div>
+                                <div class="sld">
+                                    <span class="lim">01</span>
+                                    <input type="range" min="1" max="255" step="1" style="--pct:@Pct(_xorMask, 1, 255)"
+                                           @bind="_xorMask" @bind:event="oninput" />
+                                    <span class="lim">FF</span>
+                                </div>
+                            </div>
+                        }
+                        else if (_destOpts.Operator == DestructionOperator.Fixed)
+                        {
+                            <div class="ctl">
+                                <div class="ctl-top">
+                                    <span class="ctl-name">Valeur fixe</span>
+                                    <span class="ctl-val">0x@_fixedVal.ToString("X2")</span>
+                                </div>
+                                <div class="sld">
+                                    <span class="lim">00</span>
+                                    <input type="range" min="0" max="255" step="1" style="--pct:@Pct(_fixedVal, 0, 255)"
+                                           @bind="_fixedVal" @bind:event="oninput" />
+                                    <span class="lim">FF</span>
+                                </div>
+                            </div>
+                        }
+                        else if (_destOpts.Operator == DestructionOperator.BitShift)
+                        {
+                            <div class="ctl">
+                                <div class="ctl-top">
+                                    <span class="ctl-name">Rotation de bits</span>
+                                    <span class="ctl-val">@_destOpts.BitRotate</span>
+                                </div>
+                                <div class="sld">
+                                    <span class="lim">1</span>
+                                    <input type="range" min="1" max="7" step="1" style="--pct:@Pct(_destOpts.BitRotate, 1, 7)"
+                                           @bind="_destOpts.BitRotate" @bind:event="oninput" />
+                                    <span class="lim">7</span>
+                                </div>
+                            </div>
+                        }
+                        else if (_destOpts.Operator == DestructionOperator.ShiftBlock)
+                        {
+                            <div class="ctl">
+                                <div class="ctl-top">
+                                    <span class="ctl-name">Décalage max (écho)</span>
+                                    <span class="ctl-val">@_destOpts.MaxShiftBlocks blocs</span>
+                                </div>
+                                <div class="sld">
+                                    <span class="lim">1</span>
+                                    <input type="range" min="1" max="64" step="1" style="--pct:@Pct(_destOpts.MaxShiftBlocks, 1, 64)"
+                                           @bind="_destOpts.MaxShiftBlocks" @bind:event="oninput" />
+                                    <span class="lim">64</span>
+                                </div>
+                            </div>
+                        }
+
+                        <label class="tick">
+                            <input type="checkbox" @bind="_seedFixed" />
+                            <span>Seed fixe (reproductible)</span>
+                        </label>
+                        @if (_seedFixed)
+                        {
+                            <input class="num" type="number" @bind="_seedValue" />
+                        }
+
+                        <div class="note">@DestructionReadout</div>
+
+                        <button class="strike" @onclick="ApplyDestructionAsync" disabled="@(!CanDestroy)">Détruire</button>
+                        <div class="row">
+                            <button @onclick="UndoDestructionAsync" disabled="@(!(_journal?.CanUndo ?? false))">Annuler destr.</button>
+                            <button @onclick="RedoDestructionAsync" disabled="@(!(_journal?.CanRedo ?? false))">Refaire destr.</button>
+                            <button @onclick="ResetDestructionAsync" disabled="@(!(_journal?.CanUndo ?? false))">Reset destr.</button>
+                        </div>
+                    </div>
+                </section>
             }
         </div>
 
@@ -125,13 +263,16 @@
             <div class="deck">
                 <button class="strike" @onclick="ExportAsync">Exporter</button>
                 <div class="row">
-                    <button @onclick="UndoAsync" disabled="@(!_script.CanUndo)">Undo</button>
-                    <button @onclick="RedoAsync" disabled="@(!_script.CanRedo)">Redo</button>
-                    <button @onclick="ResetScriptAsync" disabled="@(!_script.CanUndo)">Reset</button>
+                    <button @onclick="UndoAsync" disabled="@(!_script.CanUndo)">Annuler montage</button>
+                    <button @onclick="RedoAsync" disabled="@(!_script.CanRedo)">Refaire montage</button>
+                    <button @onclick="ResetScriptAsync" disabled="@(!_script.CanUndo)">Reset montage</button>
                 </div>
                 <div class="readout">
                     <div>@(_previewBusy ? "Rendu de l'aperçu…" : "Prêt.")</div>
-                    <div class="tally">@_script.Applied.Count édition(s)</div>
+                    <div class="tally">
+                        @_script.Applied.Count édition(s) de montage ·
+                        @(_journal?.History.Count ?? 0) passe(s) de destruction
+                    </div>
                 </div>
             </div>
         }
@@ -195,7 +336,9 @@
                 </div>
 
                 <div class="foot">
-                    <span class="tag">@_script.Applied.Count opération(s) appliquée(s)</span>
+                    <span class="tag">
+                        @_script.Applied.Count montage · @(_journal?.History.Count ?? 0) destruction
+                    </span>
                     <span class="keys"><kbd>clic droit</kbd> inverser l'ordre des écrans</span>
                 </div>
             </section>

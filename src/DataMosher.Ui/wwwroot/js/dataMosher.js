@@ -74,8 +74,11 @@ Object.assign(window.dataGlitch, {
 
     /// Un tic par frame : gris pour une P-frame ordinaire, ambre pour une
     /// I-frame, plus large et plus clair pour une frame dupliquée, barrée en
-    /// rouge pour une frame supprimée. Un repère clair marque la frame
-    /// courante.
+    /// rouge pour une frame supprimée. Une frame touchée par une passe de
+    /// destruction d'octets (indépendante du montage — voir le module
+    /// Destruction) porte en plus un petit repère violet en haut de colonne,
+    /// jamais exclusif avec les autres états. Un repère clair marque la
+    /// frame courante.
     _drawTimeline(frames) {
         const p = this._prep('timelineCanvas');
         if (!p) return;
@@ -97,11 +100,18 @@ Object.assign(window.dataGlitch, {
             let color = 'rgba(168,161,153,0.55)'; // P-frame ordinaire
             let barH = h * 0.4;
             if (t.isKeyframe) { color = '#FAA727'; barH = h * 0.7; }
-            if (t.edit === 'duplicated') { color = '#FFC35C'; barH = h * 0.9; }
+            // abaissé de 0.9 à 0.8 : laisse la place au repère "bent" en haut
+            // de colonne sans que les deux se chevauchent.
+            if (t.edit === 'duplicated') { color = '#FFC35C'; barH = h * 0.8; }
             if (t.edit === 'deleted') { color = 'rgba(200,70,70,0.9)'; barH = h * 0.3; }
 
             ctx.fillStyle = color;
             ctx.fillRect(x0, h - barH, bw, barH);
+
+            if (t.bent) {
+                ctx.fillStyle = 'rgba(180,120,255,0.9)';
+                ctx.fillRect(x0, 0, bw, Math.max(1, h * 0.12));
+            }
 
             if (t.edit === 'deleted') {
                 ctx.strokeStyle = 'rgba(230,110,110,0.95)';
