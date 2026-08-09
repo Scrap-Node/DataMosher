@@ -1,6 +1,16 @@
 /* Spécifique à DataMosher : la coquille générique vient de chrome.css
    (DataGlitchCore.Ui). Rien ici que la comparaison de deux frames image. */
 
+/* .lanes (chrome.css, partagé avec DataBender) empile par défaut
+   (flex-direction: column) — .mosh-lanes le renverse ICI SEULEMENT, sans
+   toucher chrome.css ni DataBender, qui a de toute façon sa propre copie
+   indépendante de .lanes/.lane/.screen. Original/Moshé côte à côte, .lane
+   ayant déjà flex:1 1 0 (chrome.css) pour se partager la largeur également
+   sans rien y changer. */
+.mosh-lanes {
+    flex-direction: row;
+}
+
 .mosh-lanes.swapped {
     flex-direction: row-reverse;
 }
