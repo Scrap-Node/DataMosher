@@ -20,10 +20,14 @@ Object.assign(window.dataGlitch, {
         this._renderPlayheads(['timeline']);
     },
 
-    // pas de lecture en continu en v1 (juste un aperçu image par frame) :
-    // présent pour que la barre d'espace ne fasse simplement rien, plutôt
-    // que d'échouer silencieusement dans le squelette partagé.
-    toggle(_kind) { },
+    // Barre d'espace = pause/reprise du clip en cours, s'il y en a un — ne
+    // distingue pas les pistes (_kind ignoré) : Original et Moshé jouent
+    // toujours ensemble, jamais l'un sans l'autre (voir togglePlayback).
+    toggle(_kind) {
+        if (!this._pb) return;
+        if (this._pb.playing) this._pausePlayback();
+        else this._resumePlayback();
+    },
 
     swap() {
         const lanes = document.getElementById('dmLanes');
@@ -31,6 +35,8 @@ Object.assign(window.dataGlitch, {
     },
 
     reset() {
+        this._stopPlaybackLoop();
+        this._pb = null;
         for (const kind of Object.keys(this._imageUrls)) this._revokeImage(kind);
         this._playPos = 0;
         this._renderPlayheads(['timeline']);
@@ -56,6 +62,146 @@ Object.assign(window.dataGlitch, {
         this._revokeImage(kind);
         const el = document.getElementById(kind + 'Image');
         if (el) el.removeAttribute('src');
+    },
+
+    // ---------- lecture (séquence de JPEG servie en HTTP, voir le plan §7) ----------
+    //
+    // État tenu ENTIÈREMENT côté JS pendant la lecture (_pb, "playback") :
+    // un aller-retour .NET par frame serait intenable à 25 im/s. .NET ne
+    // revoit la main qu'à la pause, via OnPlayheadMoved (voir _pausePlayback).
+    // pos = indice DANS LA FENÊTRE reçue de .NET (0..mapped.length-1), à ne
+    // pas confondre avec l'indice de sortie ABSOLU (pb.start + pos), celui
+    // qu'utilisent les URLs du clip moshé.
+
+    /// Appelé par Home.razor.cs (bouton "Lire") : bascule lecture/pause du
+    /// clip DÉCRIT PAR "payload" — un clic pendant la lecture d'un AUTRE
+    /// clip (édité entre-temps) redémarre proprement sur le nouveau plutôt
+    /// que de mettre en pause l'ancien, sans état intermédiaire incohérent.
+    togglePlayback(payload) {
+        const same = this._pb && this._pb.moshClipId === payload.moshClipId && this._pb.start === payload.start;
+        if (same && this._pb.playing) this._pausePlayback();
+        else this._startPlayback(payload);
+    },
+
+    setPlaybackSpeed(speed) { if (this._pb) this._pb.speed = speed; },
+    setPlaybackLoop(loop) { if (this._pb) this._pb.loop = loop; },
+
+    _startPlayback(payload) {
+        this._stopPlaybackLoop();
+        this._pb = {
+            sessionId: payload.sessionId,
+            origClipId: payload.origClipId,
+            moshClipId: payload.moshClipId,
+            start: payload.start,
+            end: payload.end,
+            mapped: payload.mapped,
+            fps: payload.fps > 0 ? payload.fps : 25,
+            speed: payload.speed,
+            loop: payload.loop,
+            pos: 0,
+            accum: 0,
+            lastT: null,
+            playing: true,
+            raf: 0,
+        };
+        this._setPlayButtonState(true);
+        this._applyPlaybackFrame();
+        this._pb.raf = requestAnimationFrame(t => this._playbackTick(t));
+    },
+
+    _resumePlayback() {
+        if (!this._pb) return;
+        this._pb.playing = true;
+        this._pb.lastT = null; // repart d'un delta propre, sans compter la pause écoulée
+        this._setPlayButtonState(true);
+        this._pb.raf = requestAnimationFrame(t => this._playbackTick(t));
+    },
+
+    /// Arrête la boucle et resynchronise .NET (le SEUL moment où la lecture
+    /// notifie .NET) : _currentFrame, la timeline, et les deux images
+    /// reprennent alors le chemin normal (RefreshPreviewImagesAsync),
+    /// remplaçant les JPEG de lecture par les vignettes habituelles.
+    _pausePlayback() {
+        if (!this._pb) return;
+        this._stopPlaybackLoop();
+        this._pb.playing = false;
+        this._setPlayButtonState(false);
+        const sourceFrame = this._pb.mapped[this._pb.pos];
+        if (this._dotnet) this._dotnet.invokeMethodAsync('OnPlayheadMoved', sourceFrame);
+    },
+
+    _stopPlaybackLoop() {
+        if (this._pb && this._pb.raf) cancelAnimationFrame(this._pb.raf);
+    },
+
+    _playbackTick(t) {
+        const pb = this._pb;
+        if (!pb || !pb.playing) return;
+        if (pb.lastT === null) pb.lastT = t;
+        const dt = Math.min(0.25, (t - pb.lastT) / 1000); // plafonné : un onglet remis au premier plan après une longue pause ne doit pas "rattraper" en sautant des dizaines de frames d'un coup
+        pb.lastT = t;
+        pb.accum += dt * pb.fps * pb.speed;
+
+        while (pb.accum >= 1) {
+            pb.accum -= 1;
+            pb.pos += 1;
+            if (pb.pos >= pb.mapped.length) {
+                if (pb.loop) {
+                    pb.pos = 0;
+                } else {
+                    pb.pos = pb.mapped.length - 1;
+                    this._applyPlaybackFrame();
+                    this._pausePlayback();
+                    return;
+                }
+            }
+        }
+        this._applyPlaybackFrame();
+        pb.raf = requestAnimationFrame(t2 => this._playbackTick(t2));
+    },
+
+    _applyPlaybackFrame() {
+        const pb = this._pb;
+        if (!pb) return;
+        const outputIndex = pb.start + pb.pos;
+        const sourceFrame = pb.mapped[pb.pos];
+        this._setImageSrc('mosh', this._playbackUrl(pb.sessionId, pb.moshClipId, 'mosh', outputIndex));
+        this._setImageSrc('orig', this._playbackUrl(pb.sessionId, pb.origClipId, 'orig', sourceFrame));
+        if (this._last && this._last.frames.count > 0) {
+            this._playPos = (sourceFrame + 0.5) / this._last.frames.count;
+            this._renderPlayheads(['timeline']);
+        }
+    },
+
+    _playbackUrl(sessionId, clipId, kind, index) {
+        return `/moshplay/${sessionId}/${clipId}/${kind}/${index}.jpg`;
+    },
+
+    _setImageSrc(kind, url) {
+        const el = document.getElementById(kind + 'Image');
+        if (el) el.src = url;
+    },
+
+    _setPlayButtonState(playing) {
+        const btn = document.getElementById('dmPlayBtn');
+        if (!btn) return;
+        btn.textContent = playing ? 'Pause' : 'Lire';
+        btn.classList.toggle('playing', playing);
+    },
+
+    /// Pas-à-pas au clavier (←/→), UNIQUEMENT en pause — pendant la lecture
+    /// ce serait juste une saccade de plus au milieu du défilement normal.
+    /// Passe par OnPlayheadMoved comme une pause normale : la timeline et
+    /// l'écran Original doivent rester exacts à chaque pas, pas seulement à
+    /// l'arrêt final.
+    _stepFrame(delta) {
+        const pb = this._pb;
+        if (!pb || pb.playing || !this._dotnet) return;
+        const newPos = Math.min(pb.mapped.length - 1, Math.max(0, pb.pos + delta));
+        if (newPos === pb.pos) return;
+        pb.pos = newPos;
+        this._applyPlaybackFrame();
+        this._dotnet.invokeMethodAsync('OnPlayheadMoved', pb.mapped[pb.pos]);
     },
 
     _applyImage(kind) {
@@ -129,4 +275,23 @@ Object.assign(window.dataGlitch, {
             ctx.fillRect(Math.max(0, curX - 1), 0, 2, h);
         }
     },
+});
+
+// Pas-à-pas au clavier (←/→) pendant une pause de lecture — hors du squelette
+// partagé (dataGlitch.js) par choix : c'est une commande propre à la lecture
+// vidéo, pas un geste générique de fenêtre/zoom. Écouteur top-level plutôt
+// que dans dataGlitch.init() : le script s'exécute une seule fois au
+// chargement, pas besoin d'attendre un dotnetRef pour ARMER l'écouteur (juste
+// pour AGIR, vérifié dans _stepFrame lui-même).
+document.addEventListener('keydown', e => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    const active = document.activeElement;
+    // Laisse le navigateur gérer nativement les flèches sur un champ de
+    // saisie (curseur de texte, incrément d'un <input type=range>, etc.) —
+    // sans ce garde-fou, régler la Densité au clavier ferait aussi avancer
+    // la lecture d'une frame à chaque pression.
+    if (active && (active.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(active.tagName))) return;
+    if (!window.dataGlitch._pb || window.dataGlitch._pb.playing) return;
+    e.preventDefault();
+    window.dataGlitch._stepFrame(e.key === 'ArrowLeft' ? -1 : 1);
 });

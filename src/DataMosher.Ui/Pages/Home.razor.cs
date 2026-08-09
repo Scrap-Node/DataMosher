@@ -12,8 +12,11 @@ public partial class Home : IDisposable
 
     private const long MaxUploadBytes = 300L * 1024 * 1024;
 
-    private readonly string _sessionDir =
-        Path.Combine(Path.GetTempPath(), "DataMosher", Guid.NewGuid().ToString("N"));
+    // GUID "N" : à la fois le nom du dossier de session ET le sessionId
+    // enregistré auprès de PlaybackEndpoints (voir OnInitialized) — jamais
+    // devinable, donc jamais besoin d'être tenu secret pour rester sûr.
+    private readonly string _sessionId = Guid.NewGuid().ToString("N");
+    private string _sessionDir => Path.Combine(Path.GetTempPath(), "DataMosher", _sessionId);
 
     private FfmpegRunner? _runner;
     private FileBuffer? _buffer;
@@ -61,9 +64,160 @@ public partial class Home : IDisposable
     // serait O(frames × edits) pour rien.
     private bool[]? _bentFrames;
 
+    // ---------- lecture (séquence de JPEG, voir le plan §7) ----------
+
+    private const string OrigClipId = "orig";
+
+    // Au-delà de ce nombre de frames de SORTIE, seule une fenêtre centrée
+    // sur la tête de lecture est extraite/jouée (garde-fou volume du plan) —
+    // sans ça, un long clip remplirait le disque de session à chaque
+    // édition et un navigateur peinerait à préchager le clip entier.
+    private const int MaxPlaybackFrames = 1200;
+
+    private int _playbackSpeedPct = 100;
+    private bool _playbackLoop = true;
+    private bool _playbackBusy;
+    private string? _playbackError;
+
+    // Fenêtre demi-ouverte [Start, End) en INDICE DE SORTIE (pas en n° de
+    // frame source) — c'est l'espace dans lequel AviWriter.MapToOutputFrameNumbers
+    // énumère, et donc celui dans lequel FfmpegFrames.ExtractAllAsync nomme
+    // ses fichiers quand on lui passe une plage.
+    private readonly record struct PlaybackWindow(int Start, int End)
+    {
+        public int Length => End - Start;
+    }
+
+    private static PlaybackWindow ComputePlaybackWindow(int totalOutputFrames, int centerOutputIndex)
+    {
+        if (totalOutputFrames <= MaxPlaybackFrames) return new PlaybackWindow(0, totalOutputFrames);
+        int half = MaxPlaybackFrames / 2;
+        int start = Math.Clamp(centerOutputIndex - half, 0, totalOutputFrames - MaxPlaybackFrames);
+        return new PlaybackWindow(start, start + MaxPlaybackFrames);
+    }
+
+    private bool CanPlay => _frames is not null && _buffer is not null && _runner is not null && _sourceAviPath is not null;
+
+    private string PlaybackReadout
+    {
+        get
+        {
+            if (_frames is null || _buffer is null) return "";
+            var mapped = AviWriter.MapToOutputFrameNumbers(_frames, _script);
+            double fps = AviIndex.ReadFrameRate(_buffer);
+            string window = mapped.Count > MaxPlaybackFrames
+                ? $" · fenêtré ({MaxPlaybackFrames} frames autour de la tête de lecture)"
+                : "";
+            return $"{mapped.Count} frame(s) de sortie · {fps:0.#} im/s{window}";
+        }
+    }
+
+    /// <summary>Prépare (extraction JPEG, à la demande seulement — jamais en
+    /// arrière-plan pendant qu'on règle un curseur) le clip courant et
+    /// renvoie tout ce dont le lecteur JS a besoin pour jouer sans plus
+    /// jamais rappeler .NET tant que la lecture continue (voir
+    /// dataMosher.js : le playhead est piloté côté JS pendant la lecture,
+    /// .NET n'est resynchronisé qu'à la pause via OnPlayheadMoved).</summary>
+    private async Task<object> PreparePlaybackAsync()
+    {
+        if (_buffer is null || _frames is null || _runner is null || _sourceAviPath is null)
+            throw new InvalidOperationException("Aucune vidéo chargée.");
+
+        string hash = ComputeCombinedHash();
+        await EnsureMoshedRenderAsync(hash);
+
+        var mapped = AviWriter.MapToOutputFrameNumbers(_frames, _script);
+        if (mapped.Count == 0)
+            throw new InvalidOperationException("Rien à lire : toutes les frames sont supprimées.");
+
+        int centerOutput = FindOutputIndex(mapped, _currentFrame);
+        if (centerOutput < 0) centerOutput = 0;
+        var window = ComputePlaybackWindow(mapped.Count, centerOutput);
+
+        // Frames ORIGINALES : extraites une seule fois par session — source.avi
+        // ne change jamais, jamais besoin de refenêtrer ni de réextraire.
+        string origDir = PlaybackEndpoints.PlaybackDirectory(_sessionDir, OrigClipId, "orig");
+        if (!Directory.Exists(origDir) || !Directory.EnumerateFiles(origDir, "*.jpg").Any())
+            await FfmpegFrames.ExtractAllAsync(_runner, _sourceAviPath, origDir);
+
+        // Frames MOSHÉES : une extraction par (hash, fenêtre) distincts —
+        // jamais évincées pendant la session, même compromis déjà accepté
+        // pour _origCache/_moshCache (FrameCache), borné par le nombre
+        // d'états distincts réellement visités en jouant.
+        bool windowed = window.Length < mapped.Count;
+        string moshClipId = windowed ? $"{hash}-w{window.Start}" : hash;
+        string moshDir = PlaybackEndpoints.PlaybackDirectory(_sessionDir, moshClipId, "mosh");
+        if (!Directory.Exists(moshDir) || !Directory.EnumerateFiles(moshDir, "*.jpg").Any())
+        {
+            await FfmpegFrames.ExtractAllAsync(
+                _runner, MoshedAviPath, moshDir,
+                rangeStart: windowed ? window.Start : null,
+                rangeEndExclusive: windowed ? window.End : null);
+        }
+
+        var windowMapped = new int[window.Length];
+        for (int i = 0; i < window.Length; i++) windowMapped[i] = mapped[window.Start + i];
+
+        return new
+        {
+            sessionId = _sessionId,
+            origClipId = OrigClipId,
+            moshClipId,
+            start = window.Start,
+            end = window.End,
+            mapped = windowMapped,
+            fps = AviIndex.ReadFrameRate(_buffer),
+            speed = _playbackSpeedPct / 100.0,
+            loop = _playbackLoop,
+        };
+    }
+
+    private async Task PlayPauseAsync()
+    {
+        if (!CanPlay) return;
+        _playbackError = null;
+        _playbackBusy = true;
+        StateHasChanged();
+        try
+        {
+            var payload = await PreparePlaybackAsync();
+            await JS.InvokeVoidAsync("dataGlitch.togglePlayback", payload);
+        }
+        catch (Exception ex)
+        {
+            _playbackError = ex.Message;
+        }
+        finally
+        {
+            _playbackBusy = false;
+            StateHasChanged();
+        }
+    }
+
+    private Task OnPlaybackSpeedChangedAsync() =>
+        JS.InvokeVoidAsync("dataGlitch.setPlaybackSpeed", _playbackSpeedPct / 100.0).AsTask();
+
+    private Task OnPlaybackLoopChangedAsync() =>
+        JS.InvokeVoidAsync("dataGlitch.setPlaybackLoop", _playbackLoop).AsTask();
+
+    /// <summary>Déplace UNIQUEMENT la tête de lecture — contrairement à
+    /// <see cref="OnFrameClicked"/>, ne bascule jamais la suppression d'une
+    /// I-frame. Appelé par dataMosher.js au moment de la pause (fin de
+    /// lecture, boucle désactivée arrivée au bout, ou pas-à-pas au clavier
+    /// en pause) : pendant la lecture elle-même, le playhead reste piloté
+    /// côté JS, un aller-retour .NET par frame étant intenable à 25 im/s.</summary>
+    [JSInvokable]
+    public async Task OnPlayheadMoved(int sourceFrame)
+    {
+        if (_frames is null || _frames.Count == 0) return;
+        _currentFrame = Math.Clamp(sourceFrame, 0, _frames.Count - 1);
+        _redraw = true;
+        await RefreshPreviewImagesAsync();
+    }
+
     // ---------- repli des modules ----------
 
-    private enum Sec { Fichier, Selection, Destruction }
+    private enum Sec { Fichier, Selection, Destruction, Lecture }
 
     private readonly HashSet<Sec> _collapsed = new();
 
@@ -370,17 +524,8 @@ public partial class Home : IDisposable
                 if (!_moshCache.TryGet(moshKey, out string moshImgPath))
                 {
                     moshImgPath = _moshCache.Reserve(moshKey);
-                    // Chemin ROULANT unique : un fichier par état distinct
-                    // visité aurait accumulé un AVI complet à chaque passe de
-                    // destruction, jamais nettoyé avant la fin de session.
-                    string moshedAviPath = Path.Combine(_sessionDir, "mosh.avi");
-                    if (_lastRenderedHash != hash)
-                    {
-                        var bytes = AviWriter.Render(_buffer, _script);
-                        await File.WriteAllBytesAsync(moshedAviPath, bytes);
-                        _lastRenderedHash = hash;
-                    }
-                    await FfmpegThumbnails.ExtractFrameByIndexAsync(_runner, moshedAviPath, outputIndex, moshImgPath);
+                    await EnsureMoshedRenderAsync(hash);
+                    await FfmpegThumbnails.ExtractFrameByIndexAsync(_runner, MoshedAviPath, outputIndex, moshImgPath);
                 }
                 await SendImageAsync("mosh", moshImgPath);
             }
@@ -428,6 +573,25 @@ public partial class Home : IDisposable
     /// ComputeHash du script servirait un aperçu périmé dès qu'une passe de
     /// destruction est appliquée sans toucher au montage.</summary>
     private string ComputeCombinedHash() => $"{_script.ComputeHash()}-{ComputeJournalHash()}";
+
+    // Chemin ROULANT unique : un fichier par état distinct visité aurait
+    // accumulé un AVI complet à chaque édition, jamais nettoyé avant la fin
+    // de session.
+    private string MoshedAviPath => Path.Combine(_sessionDir, "mosh.avi");
+
+    /// <summary>Garde <see cref="MoshedAviPath"/> aligné sur <paramref
+    /// name="hash"/> — factorisé entre l'aperçu image-par-image
+    /// (<see cref="RefreshPreviewImagesAsync"/>) et la préparation de
+    /// lecture (<see cref="PreparePlaybackAsync"/>), qui ont toutes les deux
+    /// besoin du même rendu à jour sans jamais le refaire deux fois pour le
+    /// même hash.</summary>
+    private async Task EnsureMoshedRenderAsync(string hash)
+    {
+        if (_buffer is null || _lastRenderedHash == hash) return;
+        var bytes = AviWriter.Render(_buffer, _script);
+        await File.WriteAllBytesAsync(MoshedAviPath, bytes);
+        _lastRenderedHash = hash;
+    }
 
     private string ComputeJournalHash()
     {
@@ -483,6 +647,14 @@ public partial class Home : IDisposable
 
     // ---------- rendu ----------
 
+    /// <summary>Enregistre la session pour PlaybackEndpoints avant que
+    /// quiconque puisse en avoir besoin — _sessionDir/_sessionId ne changent
+    /// jamais pendant la durée de vie du composant, donc pas besoin
+    /// d'attendre un import réussi : une requête sur une session enregistrée
+    /// mais encore vide échoue simplement en 404 (aucun fichier), jamais sur
+    /// autre chose.</summary>
+    protected override void OnInitialized() => PlaybackEndpoints.Register(_sessionId, _sessionDir);
+
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         if (firstRender)
@@ -527,6 +699,7 @@ public partial class Home : IDisposable
     public void Dispose()
     {
         _selfRef?.Dispose();
+        PlaybackEndpoints.Unregister(_sessionId);
         try
         {
             if (Directory.Exists(_sessionDir)) Directory.Delete(_sessionDir, recursive: true);

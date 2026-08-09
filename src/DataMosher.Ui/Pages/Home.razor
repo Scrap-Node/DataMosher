@@ -255,6 +255,46 @@
                         </div>
                     </div>
                 </section>
+
+                <section class="mod @Open(Sec.Lecture)">
+                    <button type="button" class="mod-head" aria-expanded="@IsOpen(Sec.Lecture)" @onclick="() => Toggle(Sec.Lecture)">
+                        <span class="mod-title">Lecture</span>
+                        <svg class="chev" viewBox="0 0 16 16"><path d="M3 10.5 8 5.5l5 5" /></svg>
+                    </button>
+                    <div class="mod-body" hidden="@(!IsOpen(Sec.Lecture))">
+                        <div class="ctl">
+                            <div class="ctl-top">
+                                <span class="ctl-name">Vitesse</span>
+                                <span class="ctl-val">@_playbackSpeedPct %</span>
+                            </div>
+                            <div class="sld">
+                                <span class="lim">25</span>
+                                <input type="range" min="25" max="200" step="5" style="--pct:@Pct(_playbackSpeedPct, 25, 200)"
+                                       @bind="_playbackSpeedPct" @bind:event="oninput" @bind:after="OnPlaybackSpeedChangedAsync" />
+                                <span class="lim">200</span>
+                            </div>
+                        </div>
+
+                        <label class="tick">
+                            <input type="checkbox" @bind="_playbackLoop" @bind:after="OnPlaybackLoopChangedAsync" />
+                            <span>Boucle</span>
+                        </label>
+
+                        @if (_playbackError is not null)
+                        {
+                            <div class="alert">@_playbackError</div>
+                        }
+
+                        <div class="note">@PlaybackReadout</div>
+
+                        <button id="dmPlayBtn" class="strike" @onclick="PlayPauseAsync" disabled="@(!CanPlay || _playbackBusy)">
+                            @(_playbackBusy ? "Préparation…" : "Lire")
+                        </button>
+                        <div class="note">
+                            <kbd>espace</kbd> lecture/pause · <kbd>←</kbd>/<kbd>→</kbd> pas-à-pas en pause.
+                        </div>
+                    </div>
+                </section>
             }
         </div>
 

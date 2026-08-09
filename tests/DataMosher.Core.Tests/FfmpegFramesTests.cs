@@ -140,6 +140,55 @@ public class FfmpegFramesTests
     }
 
     [Fact]
+    public async Task ExtractAll_With_A_Range_Writes_Only_That_Windows_Files_Named_By_Absolute_Index()
+    {
+        // Le garde-fou volume (plan §7) : extraire seulement une fenêtre
+        // autour de la tête de lecture sur un clip trop long. Les noms de
+        // fichiers doivent rester des indices ABSOLUS ("5.jpg".."9.jpg"),
+        // pas relatifs à la fenêtre — sinon l'appelant HTTP ne saurait plus
+        // reconstruire le nom depuis un indice de sortie ordinaire.
+        var bytes = AviFixtures.Generate(frameCount: 20, gopSize: 5);
+        string sourcePath = Path.Combine(Path.GetTempPath(), $"datamosher-src-{Guid.NewGuid():N}.avi");
+        string outDir = TempDir();
+        try
+        {
+            await File.WriteAllBytesAsync(sourcePath, bytes);
+
+            int written = await FfmpegFrames.ExtractAllAsync(Runner, sourcePath, outDir, rangeStart: 5, rangeEndExclusive: 10);
+
+            Assert.Equal(5, written);
+            for (int i = 5; i < 10; i++)
+                Assert.True(File.Exists(Path.Combine(outDir, $"{i}.jpg")), $"{i}.jpg manquant");
+            Assert.False(File.Exists(Path.Combine(outDir, "4.jpg")));
+            Assert.False(File.Exists(Path.Combine(outDir, "10.jpg")));
+        }
+        finally
+        {
+            File.Delete(sourcePath);
+            Directory.Delete(outDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ExtractAll_Rejects_A_Range_With_Only_One_Bound_Given()
+    {
+        var bytes = AviFixtures.Generate(frameCount: 6, gopSize: 3);
+        string sourcePath = Path.Combine(Path.GetTempPath(), $"datamosher-src-{Guid.NewGuid():N}.avi");
+        string outDir = TempDir();
+        try
+        {
+            await File.WriteAllBytesAsync(sourcePath, bytes);
+            await Assert.ThrowsAsync<ArgumentException>(() =>
+                FfmpegFrames.ExtractAllAsync(Runner, sourcePath, outDir, rangeStart: 2, rangeEndExclusive: null));
+        }
+        finally
+        {
+            File.Delete(sourcePath);
+            Directory.Delete(outDir, recursive: true);
+        }
+    }
+
+    [Fact]
     public void ReadFrameRate_Matches_The_Fixture_Rate()
     {
         var bytes = AviFixtures.Generate(frameCount: 20, gopSize: 5, fps: 10);
