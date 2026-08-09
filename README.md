@@ -5,10 +5,14 @@ supprimer, dupliquer des P-frames, voir le résultat — même philosophie que
 [DataBender](https://github.com/comeChaslerie/DataBender) (databending audio),
 appliquée à la vidéo.
 
-**État actuel : squelette.** Les 4 projets tournent et affichent la coquille
-partagée, mais aucune logique vidéo n'est encore branchée (pas de parseur
-AVI, pas de MoshScript, pas de timeline). Voir le plan d'implémentation pour
-la suite : `~/.claude/plans/ok-consid-rons-le-soft-warm-axolotl.md`.
+**État actuel : fonctionnel de bout en bout.** Import (avec transcodage
+ffmpeg embarqué pour les sources non-AVI), timeline avec vignettes,
+suppression d'I-frames et duplication de P-frames, aperçu avant/après,
+export — plus un second module de **destruction d'octets multi-régions**
+(même moteur que DataBender, appliqué aux payloads vidéo sans jamais
+corrompre le conteneur), avec son propre historique annuler/refaire
+indépendant de celui du montage. Reste l'empaquetage/release (Mac +
+Windows). Voir le plan : `~/.claude/plans/ok-consid-rons-le-soft-warm-axolotl.md`.
 
 ## Format cible
 
@@ -21,8 +25,8 @@ l'import via ffmpeg embarqué.
 
 | Projet | Rôle |
 |---|---|
-| `DataMosher.Core` | Parseur AVI, index de frames, `MoshScript` (suppression/duplication), export. Encore vide. |
-| `DataMosher.Ui` | RCL : `Home.razor` (timeline, sélection, aperçu A/B). Pour l'instant un simple squelette de coquille. |
+| `DataMosher.Core` | `Riff.Walk` récursif, `AviIndex.Parse` (index de frames typées I/P), `AviRegions` (masque de destruction multi-régions), `MoshScript` (suppression/duplication) + `AviWriter`, `FfmpegRunner`/import/vignettes/cache. |
+| `DataMosher.Ui` | RCL : `Home.razor` — timeline de frames, sélection, aperçu A/B, module Destruction (opérateur/densité/bloc/portée), export. |
 | `DataMosher.App` | Hôte web (Blazor Server, `Microsoft.NET.Sdk.Web`). |
 | `DataMosher.Desktop` | Hôte natif Mac/Windows (Photino.NET + Kestrel in-process, sans navigateur). |
 
