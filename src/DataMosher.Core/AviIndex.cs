@@ -175,6 +175,41 @@ public static class AviIndex
         return frames;
     }
 
+    /// <summary>Repli si <c>dwMicroSecPerFrame</c> est nul — jamais rencontré
+    /// sur un fichier produit par ffmpeg, mais un AVI écrit à la main
+    /// pourrait laisser le champ à 0 (division par zéro sinon).</summary>
+    private const double FallbackFps = 25.0;
+
+    /// <summary>
+    /// Cadence du flux vidéo, lue dans <c>avih.dwMicroSecPerFrame</c> (les 4
+    /// premiers octets de la charge utile du chunk "avih" — même chunk et
+    /// même convention d'offset que <see cref="AviWriter"/>, qui y patche
+    /// <c>dwTotalFrames</c> à <c>DataStart + 16</c>). Mesuré sur fixture :
+    /// 40000 µs/frame → 25,000 fps exactement, donc pas besoin d'un
+    /// aller-retour <c>ffprobe</c> pour une valeur déjà dans le fichier.
+    /// </summary>
+    public static double ReadFrameRate(FileBuffer buffer)
+    {
+        var data = buffer.Current;
+        IReadOnlyList<RiffChunk> chunks;
+        try
+        {
+            chunks = Riff.Walk(data, 0, data.Length);
+        }
+        catch (RiffFormatException ex)
+        {
+            throw new AviFormatException($"Structure RIFF invalide : {ex.Message}", ex);
+        }
+
+        var avih = chunks.FirstOrDefault(c => c.Id == "avih")
+            ?? throw new AviFormatException("Aucun chunk 'avih' trouvé.");
+
+        uint microSecPerFrame = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(
+            data.Slice(avih.DataStart, 4));
+
+        return microSecPerFrame == 0 ? FallbackFps : 1_000_000.0 / microSecPerFrame;
+    }
+
     private static bool IsVideoDataChunk(RiffChunk c) =>
         c.ListType is null && c.Id.Length == 4 &&
         IsHexDigit(c.Id[0]) && IsHexDigit(c.Id[1]) &&
