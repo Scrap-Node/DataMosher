@@ -1,3 +1,4 @@
+using DataMosher.Ui;
 using Photino.NET;
 
 // ------------------------------------------------------------------
@@ -59,6 +60,9 @@ internal static class Program
 
         app.UseAntiforgery();
         app.MapStaticAssets();
+        // JPEG de lecture (voir le plan §7) : même endpoint HTTP local que
+        // DataMosher.App, servi par le même Kestrel in-process.
+        app.MapMoshPlayback();
         app.MapRazorComponents<DataMosher.Desktop.App>()
             .AddInteractiveServerRenderMode();
 

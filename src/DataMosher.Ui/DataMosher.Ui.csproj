@@ -16,6 +16,17 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Nécessaire à PlaybackEndpoints.cs (IEndpointRouteBuilder, Results,
+         HttpContext) : les deux hôtes (App, Desktop) sont TOUS DEUX du
+         Blazor Server exécuté par Kestrel, jamais du WebAssembly — cette RCL
+         n'a donc rien à perdre à dépendre du framework serveur complet, en
+         échange d'un seul fichier d'endpoints partagé plutôt qu'un dupliqué
+         par hôte. Le SupportedPlatform "browser" ci-dessus reste le
+         défaut du gabarit RCL, pas un usage WASM réel de ce projet. -->
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\DataMosher.Core\DataMosher.Core.csproj" />
     <!-- Design tokens (app.css), CSS de coquille générique (chrome.css),
          police Montserrat et window.dataGlitch (dataGlitch.js). Ces assets

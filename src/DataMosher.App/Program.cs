@@ -1,4 +1,5 @@
 using DataMosher.App.Components;
+using DataMosher.Ui;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -25,6 +26,10 @@ if (!app.Environment.IsDevelopment())
 app.UseAntiforgery();
 
 app.MapStaticAssets();
+// JPEG de lecture (voir le plan §7) : HTTP local, pas le circuit SignalR —
+// une ligne, le reste vit dans DataMosher.Ui/PlaybackEndpoints.cs (partagé
+// avec DataMosher.Desktop).
+app.MapMoshPlayback();
 app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode()
     // Home.razor (avec son @page "/") vit dans DataMosher.Ui, pas dans cet
