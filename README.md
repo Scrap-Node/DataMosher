@@ -7,7 +7,9 @@ appliquée à la vidéo.
 
 **État actuel : fonctionnel de bout en bout.** Import (avec transcodage
 ffmpeg embarqué pour les sources non-AVI), timeline avec vignettes,
-suppression d'I-frames et duplication de P-frames, aperçu avant/après,
+suppression d'I-frames et duplication de P-frames, aperçu avant/après —
+avec une vraie **lecture** (séquence de JPEG servie en HTTP local et jouée
+côté client, les deux écrans Original/Moshé synchronisés image par image),
 export — plus un second module de **destruction d'octets multi-régions**
 (même moteur que DataBender, appliqué aux payloads vidéo sans jamais
 corrompre le conteneur), avec son propre historique annuler/refaire
@@ -25,8 +27,8 @@ l'import via ffmpeg embarqué.
 
 | Projet | Rôle |
 |---|---|
-| `DataMosher.Core` | `Riff.Walk` récursif, `AviIndex.Parse` (index de frames typées I/P), `AviRegions` (masque de destruction multi-régions), `MoshScript` (suppression/duplication) + `AviWriter`, `FfmpegRunner`/import/vignettes/cache. |
-| `DataMosher.Ui` | RCL : `Home.razor` — timeline de frames, sélection, aperçu A/B, module Destruction (opérateur/densité/bloc/portée), export. |
+| `DataMosher.Core` | `Riff.Walk` récursif, `AviIndex.Parse` (index de frames typées I/P), `AviRegions` (masque de destruction multi-régions), `MoshScript` (suppression/duplication) + `AviWriter`, `FfmpegRunner`/import/vignettes/cache, `FfmpegFrames` (extraction JPEG par lot pour la lecture). |
+| `DataMosher.Ui` | RCL : `Home.razor` — timeline de frames, sélection, aperçu A/B avec lecture réelle, module Destruction (opérateur/densité/bloc/portée), export ; `PlaybackEndpoints` (service HTTP local des JPEG de lecture). |
 | `DataMosher.App` | Hôte web (Blazor Server, `Microsoft.NET.Sdk.Web`). |
 | `DataMosher.Desktop` | Hôte natif Mac/Windows (Photino.NET + Kestrel in-process, sans navigateur). |
 
