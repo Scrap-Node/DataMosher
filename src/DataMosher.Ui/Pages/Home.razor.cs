@@ -130,7 +130,7 @@ public partial class Home : IDisposable
         if (mapped.Count == 0)
             throw new InvalidOperationException("Rien à lire : toutes les frames sont supprimées.");
 
-        int centerOutput = FindOutputIndex(mapped, _currentFrame);
+        int centerOutput = AviWriter.FindOutputIndex(mapped, _currentFrame);
         if (centerOutput < 0) centerOutput = 0;
         var window = ComputePlaybackWindow(mapped.Count, centerOutput);
 
@@ -509,7 +509,7 @@ public partial class Home : IDisposable
             await SendImageAsync("orig", origPath);
 
             var mapped = AviWriter.MapToOutputFrameNumbers(_frames, _script);
-            int outputIndex = FindOutputIndex(mapped, _currentFrame);
+            int outputIndex = AviWriter.FindOutputIndex(mapped, _currentFrame);
             if (outputIndex < 0)
             {
                 await JS.InvokeVoidAsync("dataGlitch.clearImage", "mosh");
@@ -547,23 +547,6 @@ public partial class Home : IDisposable
         var bytes = await File.ReadAllBytesAsync(jpegPath);
         using var streamRef = new DotNetStreamReference(new MemoryStream(bytes));
         await JS.InvokeVoidAsync("dataGlitch.setImage", kind, streamRef);
-    }
-
-    /// <summary>Position, dans la séquence de SORTIE, de la copie de
-    /// <paramref name="frameNumber"/> — ou, si cette frame a été supprimée,
-    /// de la frame d'origine encore présente la plus proche en remontant
-    /// dans le temps (ce qui serait réellement visible à cet instant dans
-    /// la vidéo éditée).</summary>
-    private static int FindOutputIndex(IReadOnlyList<int> mapped, int frameNumber)
-    {
-        for (int i = 0; i < mapped.Count; i++)
-            if (mapped[i] == frameNumber) return i;
-
-        for (int candidate = frameNumber - 1; candidate >= 0; candidate--)
-            for (int i = 0; i < mapped.Count; i++)
-                if (mapped[i] == candidate) return i;
-
-        return mapped.Count > 0 ? 0 : -1;
     }
 
     /// <summary>Combine <see cref="MoshScript.ComputeHash"/> (le montage)

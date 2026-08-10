@@ -104,6 +104,36 @@ public static class AviWriter
     public static IReadOnlyList<int> MapToOutputFrameNumbers(IReadOnlyList<VideoFrame> frames, MoshScript script) =>
         Fold(frames, script.EffectivePlan(), f => f.Number);
 
+    /// <summary>
+    /// Indice, dans la séquence de SORTIE, de la frame qui joue à la position
+    /// de <paramref name="frameNumber"/> une fois le script appliqué.
+    ///
+    /// Le cas qui compte est celui d'une frame SUPPRIMÉE : supprimer décale
+    /// tout ce qui suit vers la gauche, ça ne fige pas la frame précédente.
+    /// Ce qui joue alors à cette position est la première frame SURVIVANTE
+    /// qui suit — précisément celle que le décodeur reconstruit sur une
+    /// référence devenue fausse, donc **celle qui porte la bavure**. Renvoyer
+    /// la frame d'avant (l'implémentation initiale) montrait une image
+    /// rigoureusement identique à l'originale : le datamoshing semblait ne
+    /// pas s'appliquer alors que le rendu était correct depuis le début.
+    ///
+    /// <paramref name="mapped"/> est croissant par construction
+    /// (<see cref="MapToOutputFrameNumbers"/> déroule les frames dans
+    /// l'ordre), donc le premier indice dont la source est ≥
+    /// <paramref name="frameNumber"/> couvre d'un seul coup les deux cas :
+    /// frame conservée (sa propre première occurrence) et frame supprimée
+    /// (celle qui prend sa place).
+    /// </summary>
+    /// <returns>-1 si la sortie est vide ; sinon un indice valide, borné au
+    /// dernier quand tout ce qui suit a été supprimé.</returns>
+    public static int FindOutputIndex(IReadOnlyList<int> mapped, int frameNumber)
+    {
+        if (mapped.Count == 0) return -1;
+        for (int i = 0; i < mapped.Count; i++)
+            if (mapped[i] >= frameNumber) return i;
+        return mapped.Count - 1;
+    }
+
     /// <summary>Déroule le plan effectif sur la liste de frames d'origine,
     /// dans l'ordre : chaque frame produit 0 (supprimée), 1 (inchangée) ou
     /// N (dupliquée ×N) occurrences dans la sortie.</summary>

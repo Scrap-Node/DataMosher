@@ -138,6 +138,73 @@ public class AviWriterTests
         Assert.Equal(frames.Select(f => f.Number), mapped);
     }
 
+    // ---- FindOutputIndex : quelle frame de sortie l'aperçu doit montrer ----
+
+    [Fact]
+    public void FindOutputIndex_On_A_Deleted_Frame_Points_At_The_Frame_That_Takes_Its_Place()
+    {
+        // LE bug qui faisait croire que le datamoshing ne s'appliquait pas :
+        // l'implémentation initiale renvoyait la frame PRÉCÉDENTE (ici 3, à
+        // l'indice 3), rigoureusement identique à l'originale puisque rien
+        // avant la suppression ne change — l'écran "Moshé" semblait donc
+        // inerte. Supprimer décale vers la gauche : ce qui joue à cette
+        // position est la frame suivante SURVIVANTE, celle qui porte la
+        // bavure.
+        IReadOnlyList<int> mapped = [0, 1, 2, 3, 5, 6, 7]; // frame 4 supprimée
+
+        int index = AviWriter.FindOutputIndex(mapped, 4);
+
+        Assert.Equal(4, index);
+        Assert.Equal(5, mapped[index]); // la frame bavée, pas la frame 3 intacte
+    }
+
+    [Fact]
+    public void FindOutputIndex_On_A_Surviving_Frame_Points_At_Its_Own_First_Copy()
+    {
+        IReadOnlyList<int> mapped = [0, 1, 2, 2, 2, 3, 4]; // frame 2 dupliquée ×3
+
+        Assert.Equal(1, AviWriter.FindOutputIndex(mapped, 1));
+        Assert.Equal(2, AviWriter.FindOutputIndex(mapped, 2)); // PREMIÈRE copie
+        Assert.Equal(5, AviWriter.FindOutputIndex(mapped, 3));
+    }
+
+    [Fact]
+    public void FindOutputIndex_Clamps_When_Everything_After_Is_Deleted()
+    {
+        IReadOnlyList<int> mapped = [0, 1, 2]; // frames 3+ toutes supprimées
+
+        Assert.Equal(2, AviWriter.FindOutputIndex(mapped, 7));
+    }
+
+    [Fact]
+    public void FindOutputIndex_On_An_Empty_Output_Reports_Nothing_To_Show()
+    {
+        Assert.Equal(-1, AviWriter.FindOutputIndex([], 0));
+    }
+
+    [Fact]
+    public void Deleting_A_Keyframe_Changes_The_Frame_The_Preview_Selects()
+    {
+        // L'oracle de bout en bout, en octets réels plutôt qu'en indices : la
+        // frame que l'aperçu choisit d'afficher pour une I-frame supprimée
+        // doit être BIT-À-BIT DIFFÉRENTE de celle que le même fichier non
+        // édité montrait au même endroit. Avec l'ancienne sélection, ces deux
+        // payloads étaient identiques — le test échouerait.
+        var bytes = AviFixtures.Generate(frameCount: 20, gopSize: 5);
+        var buffer = FileBuffer.FromBytes("x.avi", bytes);
+        var frames = AviIndex.Parse(buffer);
+
+        var script = new MoshScript();
+        script.Apply(new DeleteFrame(10)); // une I-frame
+
+        var mapped = AviWriter.MapToOutputFrameNumbers(frames, script);
+        int index = AviWriter.FindOutputIndex(mapped, 10);
+
+        var untouched = AviWriter.MapToOutputFrameNumbers(frames, new MoshScript());
+        Assert.NotEqual(untouched[index], mapped[index]);
+        Assert.Equal(11, mapped[index]); // la frame d'après, décodée sur une référence devenue fausse
+    }
+
     private static string ReadFourCc(byte[] data, int pos) =>
         System.Text.Encoding.ASCII.GetString(data, pos, 4);
 }
