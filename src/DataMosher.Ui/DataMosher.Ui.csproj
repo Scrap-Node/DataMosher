@@ -29,10 +29,11 @@
   <ItemGroup>
     <ProjectReference Include="..\DataMosher.Core\DataMosher.Core.csproj" />
     <!-- Design tokens (app.css), CSS de coquille générique (chrome.css),
-         police Montserrat et window.dataGlitch (dataGlitch.js). Ces assets
-         restent servis sous _content/DataGlitchCore.Ui/... même consommés à
-         travers cette RCL : Blazor expose les web assets statiques sous le
-         nom du projet qui les possède, pas de celui qui les référence. -->
+         thème clair/sombre (theme.js) et window.dataGlitch (dataGlitch.js).
+         Ces assets restent servis sous _content/DataGlitchCore.Ui/... même
+         consommés à travers cette RCL : Blazor expose les web assets
+         statiques sous le nom du projet qui les possède, pas de celui qui
+         les référence. -->
     <ProjectReference Include="..\..\DataGlitchCore\src\DataGlitchCore.Ui\DataGlitchCore.Ui.csproj" />
   </ItemGroup>
 
