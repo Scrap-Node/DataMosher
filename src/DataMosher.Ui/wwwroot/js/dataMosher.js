@@ -236,6 +236,23 @@ Object.assign(window.dataGlitch, {
         const startIdx = Math.max(0, Math.floor(this._view.start * n) - 1);
         const endIdx = Math.min(n, Math.ceil(this._view.end * n) + 1);
 
+        // Hissés hors de la boucle : un getComputedStyle par frame serait
+        // ruineux sur une timeline de plusieurs milliers de colonnes.
+        const cP = scrapTheme.rgba('--scrap-trace', 0.55);            // P-frame ordinaire
+        const cKey = scrapTheme.color('--scrap-trace-hot');           // I-frame
+        // Dupliquée = matière AJOUTÉE, donc success (mousse) plutôt qu'un
+        // cuivre plus clair : l'ancienne palette n'avait qu'une teinte, et
+        // "plus clair que l'I-frame" ne se lisait pas à 1px de large.
+        const cDup = scrapTheme.color('--scrap-mark-dup');
+        const cDel = scrapTheme.rgba('--scrap-danger', 0.9);
+        // "bent" = repère d'une passe de destruction d'octets, orthogonal à
+        // l'état de montage : l'acier est la seule teinte de la charte qui
+        // reste distincte du cuivre (I-frame) à 1px — l'ocre y serait
+        // indiscernable.
+        const cBent = scrapTheme.rgba('--scrap-mark-bent', 0.9);
+        const cDelStroke = scrapTheme.rgba('--scrap-danger-text', 0.95);
+        const cCur = scrapTheme.color('--scrap-screen-ink');
+
         for (let i = startIdx; i < endIdx; i++) {
             const t = ticks[i];
             const x0 = this._toView(i / n) * w;
@@ -243,24 +260,24 @@ Object.assign(window.dataGlitch, {
             if (x1 < 0 || x0 > w) continue;
             const bw = Math.max(1, x1 - x0);
 
-            let color = 'rgba(168,161,153,0.55)'; // P-frame ordinaire
+            let color = cP;
             let barH = h * 0.4;
-            if (t.isKeyframe) { color = '#FAA727'; barH = h * 0.7; }
+            if (t.isKeyframe) { color = cKey; barH = h * 0.7; }
             // abaissé de 0.9 à 0.8 : laisse la place au repère "bent" en haut
             // de colonne sans que les deux se chevauchent.
-            if (t.edit === 'duplicated') { color = '#FFC35C'; barH = h * 0.8; }
-            if (t.edit === 'deleted') { color = 'rgba(200,70,70,0.9)'; barH = h * 0.3; }
+            if (t.edit === 'duplicated') { color = cDup; barH = h * 0.8; }
+            if (t.edit === 'deleted') { color = cDel; barH = h * 0.3; }
 
             ctx.fillStyle = color;
             ctx.fillRect(x0, h - barH, bw, barH);
 
             if (t.bent) {
-                ctx.fillStyle = 'rgba(180,120,255,0.9)';
+                ctx.fillStyle = cBent;
                 ctx.fillRect(x0, 0, bw, Math.max(1, h * 0.12));
             }
 
             if (t.edit === 'deleted') {
-                ctx.strokeStyle = 'rgba(230,110,110,0.95)';
+                ctx.strokeStyle = cDelStroke;
                 ctx.lineWidth = Math.max(1, bw * 0.8);
                 ctx.beginPath();
                 ctx.moveTo(x0, h * 0.15);
@@ -271,10 +288,14 @@ Object.assign(window.dataGlitch, {
 
         const curX = this._toView((frames.current + 0.5) / n) * w;
         if (curX >= -2 && curX <= w + 2) {
-            ctx.fillStyle = '#FFF6E8';
+            ctx.fillStyle = cCur;
             ctx.fillRect(Math.max(0, curX - 1), 0, 2, h);
         }
     },
+    // Pas d'abonnement scrapTheme.onChange ici : dataGlitch.js (chargé avant
+    // ce fichier) en installe déjà un qui appelle window.dataGlitch.render(),
+    // et render() EST cette méthode une fois Object.assign appliqué — un
+    // second abonnement ne ferait que redessiner deux fois à chaque bascule.
 });
 
 // Pas-à-pas au clavier (←/→) pendant une pause de lecture — hors du squelette

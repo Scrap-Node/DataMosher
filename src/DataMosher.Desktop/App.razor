@@ -15,10 +15,13 @@
          contrairement à DataMosher.App qui garde cette machinerie pour de
          futures pages web. Les assets partagés viennent de DataGlitchCore.Ui,
          donc toujours sous _content/DataGlitchCore.Ui/ — jamais en chemin nu. -->
-    <link rel="preload" href="@Assets["_content/DataGlitchCore.Ui/fonts/montserrat-latin.woff2"]" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="@Assets["_content/DataGlitchCore.Ui/app.css"]" />
     <link rel="stylesheet" href="@Assets["_content/DataGlitchCore.Ui/chrome.css"]" />
     <link rel="stylesheet" href="@Assets["DataMosher.styles.css"]" />
+    <!-- Bloquant, sans defer : l'attribut data-scrap-theme doit être posé
+         sur <html> avant le premier rendu, sinon la page flashe en clair
+         puis bascule. -->
+    <script src="@Assets["_content/DataGlitchCore.Ui/js/theme.js"]"></script>
     <ImportMap />
     <HeadOutlet />
 </head>
