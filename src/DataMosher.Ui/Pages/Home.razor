@@ -43,7 +43,7 @@
                             <span class="spec">@_frames.Count frames · @_frames.Count(f => f.IsKeyframe) I-frames</span>
                             @if (_buffer.Truncated)
                             {
-                                <span class="warn">Tronqué au cap RAM</span>
+                                <span class="warn">Tronqué au cap RAM (@_maxBytesMb Mo)</span>
                             }
                         </div>
                     }
@@ -60,6 +60,20 @@
                             <span class="lim">60</span>
                         </div>
                         <div class="note">GOP court = plus d'I-frames = plus de matière à moshér.</div>
+                    </div>
+
+                    <div class="ctl">
+                        <div class="ctl-top">
+                            <span class="ctl-name">Cap RAM</span>
+                            <span class="ctl-val">@_maxBytesMb Mo</span>
+                        </div>
+                        <div class="sld">
+                            <span class="lim">50</span>
+                            <input type="range" min="50" max="@MaxBytesMbCeiling" step="50" style="--pct:@Pct(_maxBytesMb, 50, MaxBytesMbCeiling)"
+                                   @bind="_maxBytesMb" @bind:event="oninput" />
+                            <span class="lim">@MaxBytesMbCeiling</span>
+                        </div>
+                        <div class="note">S'applique au prochain import. Coût mémoire réel : le double du cap (original + version moshée), sur l'AVI issu de la conversion, pas sur le fichier importé.</div>
                     </div>
                 </div>
             </section>

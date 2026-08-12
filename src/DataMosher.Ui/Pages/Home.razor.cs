@@ -12,6 +12,14 @@ public partial class Home : IDisposable
 
     private const long MaxUploadBytes = 300L * 1024 * 1024;
 
+    /// <summary>Cap RAM réglable par le curseur du module Fichier, en Mo — il
+    /// borne le chargement de l'AVI ISSU DE LA CONVERSION ffmpeg, pas le flux
+    /// d'upload brut (voir <see cref="MaxUploadBytes"/>, qui reste fixe : le
+    /// conteneur importé peut être bien plus petit que la vidéo d'origine).</summary>
+    private int _maxBytesMb = (int)(FileBuffer.DefaultMaxBytes / (1024 * 1024));
+    private static readonly int MaxBytesMbCeiling = (int)(FileBuffer.MaxSupportedBytes / (1024 * 1024) / 50 * 50);
+    private long MaxBytes => _maxBytesMb * 1024L * 1024L;
+
     // GUID "N" : à la fois le nom du dossier de session ET le sessionId
     // enregistré auprès de PlaybackEndpoints (voir OnInitialized) — jamais
     // devinable, donc jamais besoin d'être tenu secret pour rester sûr.
@@ -263,7 +271,7 @@ public partial class Home : IDisposable
             await FfmpegImport.ImportAsync(_runner, rawPath, aviPath, new ImportOptions { GopSize = _importGop });
             File.Delete(rawPath);
 
-            var buffer = FileBuffer.Load(aviPath);
+            var buffer = FileBuffer.Load(aviPath, MaxBytes);
             var frames = AviIndex.Parse(buffer);
             if (frames.Count == 0)
                 throw new InvalidOperationException("Aucune frame vidéo trouvée après import.");
