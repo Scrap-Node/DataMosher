@@ -50,14 +50,6 @@ git clone --recurse-submodules <url-de-ce-dépôt>
 git submodule update --init
 ```
 
-> Note de mise en place : `.gitmodules` pointe pour l'instant vers le chemin
-> local `/Users/comechaslerie/Documents/DELIVERY/DataGlitchCore` (aucun
-> remote GitHub n'existe encore pour DataGlitchCore). Le développement actif
-> du cœur partagé se fait directement dans le clone du sous-module
-> (`DataMosher/DataGlitchCore/`) ; à repointer vers l'URL GitHub dès que ce
-> dépôt sera poussé en ligne (`git config -f .gitmodules submodule.DataGlitchCore.url <url>`
-> puis `git submodule sync`).
-
 ## Lancer
 
 ```bash
