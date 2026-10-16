@@ -45,7 +45,39 @@ Object.assign(window.dataGlitch, {
     seekFraction(frac) {
         if (!this._frameCount || !this._dotnet) return;
         const idx = Math.min(this._frameCount - 1, Math.max(0, Math.round(frac * this._frameCount - 0.5)));
-        this._dotnet.invokeMethodAsync('OnFrameClicked', idx);
+        this._dotnet.invokeMethodAsync('OnFrameClicked', this._snapToKeyframe(frac, idx));
+    },
+
+    /// Sur une timeline dense (moins d'un pixel par frame : ~0,5 px pour 1800
+    /// frames), _drawTimeline élargit chaque tic à 1 px minimum — le trait
+    /// ambre d'une I-frame déborde donc sur la colonne de la P-frame qui la
+    /// suit. Convertir le clic en frame par la seule fraction retombait alors
+    /// sur cette P-frame environ une fois sur deux, même en visant pile le
+    /// trait : rien n'était supprimé. On teste le clic contre le trait TEL
+    /// QU'IL EST DESSINÉ (± un demi-pixel d'anticrénelage) ; dès que les
+    /// frames font plus d'un pixel, le trait et la colonne coïncident et ce
+    /// test ne change plus rien.
+    _snapToKeyframe(frac, idx) {
+        const ticks = this._last && this._last.frames.ticks;
+        const canvas = document.getElementById('timelineCanvas');
+        if (!ticks || !canvas || !ticks[idx] || ticks[idx].isKeyframe) return idx;
+        const w = canvas.clientWidth;
+        const n = ticks.length;
+        if (w <= 0) return idx;
+
+        const frameW = w / (this._span() * n); // largeur d'une frame, en px
+        const clickX = this._toView(frac) * w;
+        const slack = 0.5;
+        const reach = Math.ceil((1 + slack) / frameW) + 1;
+        let best = idx, bestDist = Infinity;
+        for (let i = Math.max(0, idx - reach); i <= Math.min(n - 1, idx + reach); i++) {
+            if (!ticks[i].isKeyframe) continue;
+            const x0 = this._toView(i / n) * w;
+            const x1 = x0 + Math.max(1, frameW);
+            const d = clickX < x0 ? x0 - clickX : clickX > x1 ? clickX - x1 : 0;
+            if (d <= slack && d < bestDist) { best = i; bestDist = d; }
+        }
+        return best;
     },
 
     // ---------- images avant / après ----------

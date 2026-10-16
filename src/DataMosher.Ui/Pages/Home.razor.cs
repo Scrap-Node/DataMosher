@@ -32,6 +32,15 @@ public partial class Home : IDisposable
     private MoshScript _script = new();
     private OperationJournal? _journal;
     private string? _sourceAviPath;
+
+    // Un dossier PAR IMPORT sous _sessionDir, et un identifiant repris dans
+    // les clés de cache et les URL de lecture. Les clés ne dépendent sinon que
+    // de la position et du script ("f12", hash du script vide…) : réimporter
+    // une autre vidéo dans la même session ressortait les images de la
+    // précédente, d'autant que les URL de lecture sont servies "immutable"
+    // (voir PlaybackEndpoints) — le navigateur ne les redemandait même pas.
+    private string _mediaId = "";
+    private string? _mediaDir;
     private string? _fileName;
     private FrameCache? _origCache;
     private FrameCache? _moshCache;
@@ -42,6 +51,20 @@ public partial class Home : IDisposable
     // un nouvel AVI complet sans jamais en jeter aucun). Re-rendu seulement
     // quand le hash combiné change.
     private string? _lastRenderedHash;
+
+    // Tout ce qui écrit OU lit MoshedAviPath passe par ce verrou. Les
+    // gestionnaires Blazor s'entrelacent à chaque await : sans lui, deux clics
+    // rapprochés (supprimer puis restaurer une I-frame) réécrivaient le fichier
+    // roulant pendant que ffmpeg en extrayait encore une image pour l'état
+    // précédent — image alors mise en cache sous la mauvaise clé pour toute la
+    // session, d'où un aperçu "non moshé" alors que la frame était supprimée.
+    private readonly SemaphoreSlim _renderGate = new(1, 1);
+
+    // Dernier rafraîchissement d'aperçu demandé : un rafraîchissement qui
+    // obtient le verrou alors qu'un plus récent attend derrière lui laisse ce
+    // dernier travailler sur l'état à jour plutôt que de rendre un état déjà
+    // dépassé.
+    private int _previewTicket;
 
     private int _currentFrame;
     private ViewWindow _view = ViewWindow.Full;
@@ -74,7 +97,7 @@ public partial class Home : IDisposable
 
     // ---------- lecture (séquence de JPEG, voir le plan §7) ----------
 
-    private const string OrigClipId = "orig";
+    private string OrigClipId => $"orig-{_mediaId}";
 
     // Au-delà de ce nombre de frames de SORTIE, seule une fenêtre centrée
     // sur la tête de lecture est extraite/jouée (garde-fou volume du plan) —
@@ -131,6 +154,24 @@ public partial class Home : IDisposable
         if (_buffer is null || _frames is null || _runner is null || _sourceAviPath is null)
             throw new InvalidOperationException("Aucune vidéo chargée.");
 
+        await _renderGate.WaitAsync();
+        try
+        {
+            return await PreparePlaybackLockedAsync();
+        }
+        finally
+        {
+            _renderGate.Release();
+        }
+    }
+
+    private async Task<object> PreparePlaybackLockedAsync()
+    {
+        // Revérifié sous le verrou : un import a pu remplacer la session
+        // pendant l'attente.
+        if (_buffer is null || _frames is null || _runner is null || _sourceAviPath is null)
+            throw new InvalidOperationException("Aucune vidéo chargée.");
+
         string hash = ComputeCombinedHash();
         await EnsureMoshedRenderAsync(hash);
 
@@ -142,7 +183,7 @@ public partial class Home : IDisposable
         if (centerOutput < 0) centerOutput = 0;
         var window = ComputePlaybackWindow(mapped.Count, centerOutput);
 
-        // Frames ORIGINALES : extraites une seule fois par session — source.avi
+        // Frames ORIGINALES : extraites une seule fois par import — source.avi
         // ne change jamais, jamais besoin de refenêtrer ni de réextraire.
         string origDir = PlaybackEndpoints.PlaybackDirectory(_sessionDir, OrigClipId, "orig");
         if (!Directory.Exists(origDir) || !Directory.EnumerateFiles(origDir, "*.jpg").Any())
@@ -153,7 +194,7 @@ public partial class Home : IDisposable
         // pour _origCache/_moshCache (FrameCache), borné par le nombre
         // d'états distincts réellement visités en jouant.
         bool windowed = window.Length < mapped.Count;
-        string moshClipId = windowed ? $"{hash}-w{window.Start}" : hash;
+        string moshClipId = windowed ? $"{_mediaId}-{hash}-w{window.Start}" : $"{_mediaId}-{hash}";
         string moshDir = PlaybackEndpoints.PlaybackDirectory(_sessionDir, moshClipId, "mosh");
         if (!Directory.Exists(moshDir) || !Directory.EnumerateFiles(moshDir, "*.jpg").Any())
         {
@@ -254,40 +295,81 @@ public partial class Home : IDisposable
         _error = null;
         _importing = true;
         StateHasChanged();
+
+        string mediaId = Guid.NewGuid().ToString("N")[..12];
+        string mediaDir = Path.Combine(_sessionDir, mediaId);
         try
         {
             _runner ??= FfmpegRunner.Resolve(AppContext.BaseDirectory);
-            Directory.CreateDirectory(_sessionDir);
+            Directory.CreateDirectory(mediaDir);
 
             var file = e.File;
-            string rawPath = Path.Combine(_sessionDir, "upload" + Path.GetExtension(file.Name));
+            // Vérifié ici plutôt que laissé à OpenReadStream, qui lève une
+            // IOException en anglais ("Supplied file with size…").
+            if (file.Size > MaxUploadBytes)
+            {
+                throw new InvalidOperationException(
+                    $"le fichier pèse {file.Size / (1024.0 * 1024.0):0} Mo, au-delà de la limite d'import " +
+                    $"({MaxUploadBytes / (1024 * 1024)} Mo).");
+            }
+            string rawPath = Path.Combine(mediaDir, "upload" + Path.GetExtension(file.Name));
             await using (var fs = File.Create(rawPath))
             await using (var stream = file.OpenReadStream(MaxUploadBytes))
             {
                 await stream.CopyToAsync(fs);
             }
 
-            string aviPath = Path.Combine(_sessionDir, "source.avi");
+            string aviPath = Path.Combine(mediaDir, "source.avi");
             await FfmpegImport.ImportAsync(_runner, rawPath, aviPath, new ImportOptions { GopSize = _importGop });
             File.Delete(rawPath);
 
+            // Contrairement à un WAV, un AVI coupé au cap est inexploitable :
+            // son index de frames (idx1) est en fin de fichier, et AviIndex
+            // échouait sur un "Structure RIFF invalide" sans rapport apparent
+            // avec le cap. On refuse donc en amont, en le disant.
+            long aviSize = new FileInfo(aviPath).Length;
+            if (aviSize > MaxBytes)
+            {
+                throw new InvalidOperationException(
+                    $"la vidéo convertie pèse {aviSize / (1024.0 * 1024.0):0} Mo, au-delà du cap RAM ({_maxBytesMb} Mo). " +
+                    "Relève le cap, ou importe un extrait plus court.");
+            }
             var buffer = FileBuffer.Load(aviPath, MaxBytes);
             var frames = AviIndex.Parse(buffer);
             if (frames.Count == 0)
                 throw new InvalidOperationException("Aucune frame vidéo trouvée après import.");
 
-            _buffer = buffer;
-            _frames = frames;
-            _sourceAviPath = aviPath;
-            _fileName = file.Name;
-            _script = new MoshScript();
-            _journal = new OperationJournal(buffer);
-            _bentFrames = new bool[frames.Count];
-            _lastRenderedHash = null;
-            _currentFrame = 0;
-            _view = ViewWindow.Full;
-            _origCache = new FrameCache(Path.Combine(_sessionDir, "cache-orig"));
-            _moshCache = new FrameCache(Path.Combine(_sessionDir, "cache-mosh"));
+            // Bascule sous le verrou de rendu : un aperçu de la vidéo
+            // précédente en cours de rendu finit sur SES fichiers, jamais sur
+            // un mélange des deux.
+            string? previousMediaDir;
+            await _renderGate.WaitAsync();
+            try
+            {
+                previousMediaDir = _mediaDir;
+                _mediaId = mediaId;
+                _mediaDir = mediaDir;
+                _buffer = buffer;
+                _frames = frames;
+                _sourceAviPath = aviPath;
+                _fileName = file.Name;
+                _script = new MoshScript();
+                _journal = new OperationJournal(buffer);
+                _bentFrames = new bool[frames.Count];
+                _lastRenderedHash = null;
+                _currentFrame = 0;
+                _view = ViewWindow.Full;
+                _origCache = new FrameCache(Path.Combine(mediaDir, "cache-orig"));
+                _moshCache = new FrameCache(Path.Combine(mediaDir, "cache-mosh"));
+            }
+            finally
+            {
+                _renderGate.Release();
+            }
+            TryDeleteDirectory(previousMediaDir);
+            // Clips de lecture de la vidéo précédente : leurs identifiants
+            // portent l'ancien _mediaId, plus aucune URL ne peut les viser.
+            TryDeleteDirectory(Path.Combine(_sessionDir, "playback"));
 
             await JS.InvokeVoidAsync("dataGlitch.reset");
             _redraw = true;
@@ -295,17 +377,27 @@ public partial class Home : IDisposable
         }
         catch (Exception ex)
         {
+            // La vidéo déjà chargée (et son montage) reste intacte : l'import
+            // raté n'a écrit que dans son propre dossier, jeté ici.
             _error = $"Import impossible : {ex.Message}";
-            _buffer = null;
-            _frames = null;
-            _journal = null;
-            _bentFrames = null;
+            if (_mediaDir != mediaDir) TryDeleteDirectory(mediaDir);
         }
         finally
         {
             _importing = false;
             StateHasChanged();
         }
+    }
+
+    private static void TryDeleteDirectory(string? path)
+    {
+        if (path is null) return;
+        try
+        {
+            if (Directory.Exists(path)) Directory.Delete(path, recursive: true);
+        }
+        catch (IOException) { /* nettoyage best-effort (fichier encore ouvert sous Windows) */ }
+        catch (UnauthorizedAccessException) { /* nettoyage best-effort */ }
     }
 
     // ---------- édition ----------
@@ -399,13 +491,20 @@ public partial class Home : IDisposable
 
     private bool CanDestroy => DestMask is { Regions.Count: > 0 };
 
+    /// <summary>Taille de bloc réellement appliquée : le moteur la relève au
+    /// minimum utile de l'opérateur (Inversion ≥ 2, Répétition ≥ 5), en deçà
+    /// duquel il ne changerait aucun octet.</summary>
+    private int EffectiveBlockSize =>
+        Math.Max(DestructionEngine.MinBlockSize(_destOpts.Operator), Math.Clamp(_destBlockSize, 1, 512));
+
     private string DestructionReadout
     {
         get
         {
             var mask = DestMask;
             if (mask is null || mask.Regions.Count == 0) return "Rien à détruire dans cette portée.";
-            int blocks = mask.Regions.Sum(r => (r.Length + Math.Max(1, _destBlockSize) - 1) / Math.Max(1, _destBlockSize));
+            int block = EffectiveBlockSize;
+            int blocks = mask.Regions.Sum(r => (r.Length + block - 1) / block);
             return $"{mask.Regions.Count} région(s) · {Fmt(mask.TotalBytes)} · ~{blocks} bloc(s) candidat(s)";
         }
     }
@@ -504,8 +603,36 @@ public partial class Home : IDisposable
             return;
         }
 
+        int ticket = ++_previewTicket;
         _previewBusy = true;
         StateHasChanged();
+        await _renderGate.WaitAsync();
+        try
+        {
+            if (ticket != _previewTicket) return; // un rafraîchissement plus récent attend : il rendra l'état à jour
+            await RefreshPreviewImagesLockedAsync();
+        }
+        finally
+        {
+            _renderGate.Release();
+            if (ticket == _previewTicket)
+            {
+                _previewBusy = false;
+                StateHasChanged();
+            }
+        }
+    }
+
+    private async Task RefreshPreviewImagesLockedAsync()
+    {
+        // Revérifié sous le verrou : un import a pu remplacer la session
+        // pendant l'attente.
+        if (_buffer is null || _frames is null || _runner is null ||
+            _origCache is null || _moshCache is null || _sourceAviPath is null)
+        {
+            return;
+        }
+
         try
         {
             string origKey = $"f{_currentFrame}";
@@ -543,11 +670,6 @@ public partial class Home : IDisposable
         {
             _error = ex.Message;
         }
-        finally
-        {
-            _previewBusy = false;
-            StateHasChanged();
-        }
     }
 
     private async Task SendImageAsync(string kind, string jpegPath)
@@ -568,26 +690,41 @@ public partial class Home : IDisposable
     // Chemin ROULANT unique : un fichier par état distinct visité aurait
     // accumulé un AVI complet à chaque édition, jamais nettoyé avant la fin
     // de session.
-    private string MoshedAviPath => Path.Combine(_sessionDir, "mosh.avi");
+    private string MoshedAviPath => Path.Combine(_mediaDir ?? _sessionDir, "mosh.avi");
 
     /// <summary>Garde <see cref="MoshedAviPath"/> aligné sur <paramref
     /// name="hash"/> — factorisé entre l'aperçu image-par-image
     /// (<see cref="RefreshPreviewImagesAsync"/>) et la préparation de
     /// lecture (<see cref="PreparePlaybackAsync"/>), qui ont toutes les deux
     /// besoin du même rendu à jour sans jamais le refaire deux fois pour le
-    /// même hash.</summary>
+    /// même hash. À n'appeler que sous <see cref="_renderGate"/>.</summary>
     private async Task EnsureMoshedRenderAsync(string hash)
     {
         if (_buffer is null || _lastRenderedHash == hash) return;
         var bytes = AviWriter.Render(_buffer, _script);
+        // Invalidé AVANT d'écrire : une écriture interrompue laisserait sinon
+        // un fichier tronqué que l'ancien hash ferait passer pour à jour.
+        _lastRenderedHash = null;
         await File.WriteAllBytesAsync(MoshedAviPath, bytes);
         _lastRenderedHash = hash;
     }
 
+    // Identité de chaque passe appliquée, attribuée une fois pour toutes :
+    // annuler/refaire remettent en jeu les MÊMES objets DestructionBatch, donc
+    // revenir à un état déjà rendu retrouve sa clé de cache. L'ancienne clé
+    // (libellé + bornes + nombre d'octets) ignorait le masque XOR, la valeur
+    // fixe, la rotation et l'écho : deux passes différentes sur les mêmes
+    // blocs avaient la même clé, et l'aperçu restait sur l'ancien rendu.
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<DestructionBatch, string> _batchIds = new();
+    private long _batchSeq;
+
+    private string BatchId(DestructionBatch batch) =>
+        _batchIds.GetValue(batch, _ => (++_batchSeq).ToString(System.Globalization.CultureInfo.InvariantCulture));
+
     private string ComputeJournalHash()
     {
         if (_journal is null || !_journal.CanUndo) return "0";
-        string text = string.Join('|', _journal.History.Select(b => $"{b.Label};{b.FirstOffset};{b.LastOffset};{b.BytesChanged}"));
+        string text = string.Join('|', _journal.History.Select(BatchId));
         byte[] hash = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(text));
         return Convert.ToHexStringLower(hash)[..16];
     }

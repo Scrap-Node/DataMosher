@@ -15,8 +15,10 @@
     flex-direction: row-reverse;
 }
 
+/* Pas un axe temporel (data-seek="off") : un clic n'y fait rien, le curseur
+   ne doit pas promettre le contraire. */
 .mosh-image {
-    cursor: crosshair;
+    cursor: default;
 }
 
 .mosh-image img {

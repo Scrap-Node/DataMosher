@@ -73,7 +73,7 @@
                                    @bind="_maxBytesMb" @bind:event="oninput" />
                             <span class="lim">@MaxBytesMbCeiling</span>
                         </div>
-                        <div class="note">S'applique au prochain import. Coût mémoire réel : le double du cap (original + version moshée), sur l'AVI issu de la conversion, pas sur le fichier importé.</div>
+                        <div class="note">S'applique au prochain import. Coût mémoire réel : le double du cap (original + version moshée), sur l'AVI issu de la conversion, pas sur le fichier importé. Au-delà du cap, l'import est refusé : un AVI coupé perd son index de frames.</div>
                     </div>
                 </div>
             </section>
@@ -186,7 +186,7 @@
                         <div class="ctl">
                             <div class="ctl-top">
                                 <span class="ctl-name">Taille de bloc</span>
-                                <span class="ctl-val">@_destBlockSize o</span>
+                                <span class="ctl-val">@EffectiveBlockSize o</span>
                             </div>
                             <div class="sld">
                                 <span class="lim">1</span>
@@ -384,13 +384,13 @@
                 <div class="lanes mosh-lanes" id="dmLanes">
                     <div class="lane">
                         <div class="lane-head"><span class="tag">Original</span></div>
-                        <div class="screen mosh-image">
+                        <div class="screen mosh-image" data-seek="off">
                             <img id="origImage" alt="Frame originale" />
                         </div>
                     </div>
                     <div class="lane">
                         <div class="lane-head"><span class="tag">Moshé</span></div>
-                        <div class="screen mosh-image">
+                        <div class="screen mosh-image" data-seek="off">
                             <img id="moshImage" alt="Frame moshée" />
                         </div>
                     </div>
