@@ -264,29 +264,12 @@ public partial class Home : IDisposable
         await RefreshPreviewImagesAsync();
     }
 
-    // ---------- repli des modules ----------
-
-    private enum Sec { Fichier, Selection, Destruction, Lecture }
-
-    private readonly HashSet<Sec> _collapsed = new();
-
-    private bool IsOpen(Sec s) => !_collapsed.Contains(s);
-    private string Open(Sec s) => IsOpen(s) ? "open" : "";
-    private void Toggle(Sec s) { if (!_collapsed.Remove(s)) _collapsed.Add(s); }
-
     // ---------- état dérivé ----------
 
     private VideoFrame? CurrentFrameInfo => _frames?.FirstOrDefault(f => f.Number == _currentFrame);
 
     private MoshOperation? CurrentFrameOp =>
         _frames is null ? null : _script.EffectivePlan().GetValueOrDefault(_currentFrame);
-
-    private static string Pct(int value, int min, int max)
-    {
-        if (max <= min) return "0%";
-        double t = (value - (double)min) / (max - min);
-        return (Math.Clamp(t, 0, 1) * 100).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) + "%";
-    }
 
     // ---------- import ----------
 

@@ -1,12 +1,20 @@
-/* Spécifique à DataMosher : la coquille générique vient de chrome.css
-   (DataGlitchCore.Ui). Rien ici que la comparaison de deux frames image. */
+/* Propre à DataMosher : la coquille générique vient de chrome.css
+   (DataGlitchCore.Ui), elle-même posée sur @scrap-node/scrap-ui. Rien ici
+   que la timeline de frames et la comparaison de deux images. */
 
-/* .lanes (chrome.css, partagé avec DataBender) empile par défaut
-   (flex-direction: column) — .mosh-lanes le renverse ICI SEULEMENT, sans
-   toucher chrome.css ni DataBender, qui a de toute façon sa propre copie
-   indépendante de .lanes/.lane/.screen. Original/Moshé côte à côte, .lane
-   ayant déjà flex:1 1 0 (chrome.css) pour se partager la largeur également
-   sans rien y changer. */
+/* La timeline garde une hauteur fixe ; les deux aperçus prennent le reste */
+.timeline-lane {
+    flex: none;
+}
+
+.timeline-lane .screen {
+    flex: none;
+    height: 96px;
+    min-height: 0;
+}
+
+/* .lanes empile par défaut (chrome.css, partagé avec DataBender) : ici,
+   Original et Moshé côte à côte, et le clic droit inverse leur ordre. */
 .mosh-lanes {
     flex-direction: row;
 }
@@ -24,9 +32,16 @@
 .mosh-image img {
     position: absolute;
     inset: 0;
+    display: block;
     width: 100%;
     height: 100%;
     object-fit: contain;
-    background: var(--scrap-screen);
-    display: block;
+    background: var(--dg-screen);
+}
+
+/* Bouton de lecture en cours : à l'encre, comme le transport de la lib */
+#dmPlayBtn.playing {
+    border-color: transparent;
+    background: var(--scrap-strong);
+    color: var(--scrap-strong-ink);
 }

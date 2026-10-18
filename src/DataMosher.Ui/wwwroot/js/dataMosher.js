@@ -270,20 +270,20 @@ Object.assign(window.dataGlitch, {
 
         // Hissés hors de la boucle : un getComputedStyle par frame serait
         // ruineux sur une timeline de plusieurs milliers de colonnes.
-        const cP = scrapTheme.rgba('--scrap-trace', 0.55);            // P-frame ordinaire
-        const cKey = scrapTheme.color('--scrap-trace-hot');           // I-frame
+        const cP = scrapTheme.rgba('--dg-trace', 0.55);            // P-frame ordinaire
+        const cKey = scrapTheme.color('--dg-trace-hot');           // I-frame
         // Dupliquée = matière AJOUTÉE, donc success (mousse) plutôt qu'un
         // cuivre plus clair : l'ancienne palette n'avait qu'une teinte, et
         // "plus clair que l'I-frame" ne se lisait pas à 1px de large.
-        const cDup = scrapTheme.color('--scrap-mark-dup');
+        const cDup = scrapTheme.color('--dg-mark-dup');
         const cDel = scrapTheme.rgba('--scrap-danger', 0.9);
         // "bent" = repère d'une passe de destruction d'octets, orthogonal à
         // l'état de montage : l'acier est la seule teinte de la charte qui
         // reste distincte du cuivre (I-frame) à 1px — l'ocre y serait
         // indiscernable.
-        const cBent = scrapTheme.rgba('--scrap-mark-bent', 0.9);
+        const cBent = scrapTheme.rgba('--dg-mark-bent', 0.9);
         const cDelStroke = scrapTheme.rgba('--scrap-danger-text', 0.95);
-        const cCur = scrapTheme.color('--scrap-screen-ink');
+        const cCur = scrapTheme.color('--dg-screen-ink');
 
         for (let i = startIdx; i < endIdx; i++) {
             const t = ticks[i];
