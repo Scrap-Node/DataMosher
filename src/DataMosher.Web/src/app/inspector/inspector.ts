@@ -14,7 +14,7 @@ import {
   ScrapSelect,
   ScrapSlider,
   ScrapSwitch,
-} from '@scrap-node/scrap-ui';
+} from '@scrapnode/scrap-ui';
 import type { Operator, Scope } from '../core/api';
 import { formatCount, formatFps, formatHex } from '../core/format';
 import { Player } from '../core/player';

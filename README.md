@@ -29,7 +29,7 @@ l'import via ffmpeg embarqué.
 |---|---|
 | `DataMosher.Core` | `Riff.Walk` récursif, `AviIndex.Parse` (index de frames typées I/P), `AviRegions` (masque de destruction multi-régions), `MoshScript` (suppression/duplication) + `AviWriter`, `FfmpegRunner`/import/vignettes/cache, `FfmpegFrames` (extraction JPEG par lot pour la lecture). |
 | `DataMosher.Server` | L'API (`/api`) et le service du front, partagés par les deux hôtes ; compile `DataMosher.Web` dans son `wwwroot`. Chaque vidéo importée a sa session : AVI source, montage, journal de destruction, aperçus et clips de lecture dans un dossier temporaire. |
-| `DataMosher.Web` | Le front, en Angular, sur [`@scrap-node/scrap-ui`](https://github.com/Scrap-Node/ScrapUI) : timeline de frames, sélection, aperçu avant/après, lecture, modules Destruction et Lecture. |
+| `DataMosher.Web` | Le front, en Angular, sur [`@scrapnode/scrap-ui`](https://github.com/Scrap-Node/ScrapUI) : timeline de frames, sélection, aperçu avant/après, lecture, modules Destruction et Lecture. |
 | `DataMosher.App` | Hôte web, ouvert dans un navigateur. |
 | `DataMosher.Desktop` | Hôte natif Mac/Windows (Photino.NET + Kestrel in-process, sans navigateur) : le même serveur. |
 | `DataMosher.Core.Tests`, `DataMosher.Server.Tests` | Tests du moteur et de l'API (ffmpeg requis sur le PATH). |

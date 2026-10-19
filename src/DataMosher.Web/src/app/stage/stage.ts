@@ -19,7 +19,7 @@ import {
   ScrapKbd,
   ScrapTheme,
   ScrapTooltip,
-} from '@scrap-node/scrap-ui';
+} from '@scrapnode/scrap-ui';
 import { FRAME } from '../core/api';
 import { Player } from '../core/player';
 import { Workspace } from '../core/workspace';
