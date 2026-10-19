@@ -28,21 +28,43 @@ l'import via ffmpeg embarqué.
 | Projet | Rôle |
 |---|---|
 | `DataMosher.Core` | `Riff.Walk` récursif, `AviIndex.Parse` (index de frames typées I/P), `AviRegions` (masque de destruction multi-régions), `MoshScript` (suppression/duplication) + `AviWriter`, `FfmpegRunner`/import/vignettes/cache, `FfmpegFrames` (extraction JPEG par lot pour la lecture). |
-| `DataMosher.Ui` | RCL : `Home.razor` — timeline de frames, sélection, aperçu A/B avec lecture réelle, module Destruction (opérateur/densité/bloc/portée), export ; `PlaybackEndpoints` (service HTTP local des JPEG de lecture). |
-| `DataMosher.App` | Hôte web (Blazor Server, `Microsoft.NET.Sdk.Web`). |
-| `DataMosher.Desktop` | Hôte natif Mac/Windows (Photino.NET + Kestrel in-process, sans navigateur). |
+| `DataMosher.Server` | L'API (`/api`) et le service du front, partagés par les deux hôtes ; compile `DataMosher.Web` dans son `wwwroot`. Chaque vidéo importée a sa session : AVI source, montage, journal de destruction, aperçus et clips de lecture dans un dossier temporaire. |
+| `DataMosher.Web` | Le front, en Angular, sur [`@scrap-node/scrap-ui`](https://github.com/Scrap-Node/ScrapUI) : timeline de frames, sélection, aperçu avant/après, lecture, modules Destruction et Lecture. |
+| `DataMosher.App` | Hôte web, ouvert dans un navigateur. |
+| `DataMosher.Desktop` | Hôte natif Mac/Windows (Photino.NET + Kestrel in-process, sans navigateur) : le même serveur. |
+| `DataMosher.Core.Tests`, `DataMosher.Server.Tests` | Tests du moteur et de l'API (ffmpeg requis sur le PATH). |
 
 Le cœur de destruction d'octets (`FileBuffer`, `OperationJournal`,
-`DestructionEngine`, `DiffMap`, `ViewWindow`…) et la coquille UI partagée
-(`app.css`, `chrome.css`, police Montserrat, `window.dataGlitch`) viennent du
-dépôt **[DataGlitchCore](https://github.com/comeChaslerie/DataGlitchCore)**,
-partagé avec DataBender.
+`DestructionEngine`, `DiffMap`, `ViewWindow`…) vient du dépôt
+**[DataGlitchCore](https://github.com/Scrap-Node/DataGlitchCore)**, partagé avec
+DataBender. L'interface n'en vient plus : elle vit dans `DataMosher.Web`, construite
+avec la lib commune.
+
+### Le serveur et le front
+
+Le montage, la destruction et tout ce qui passe par ffmpeg restent côté serveur. Le
+front reçoit l'état de la timeline (un jeu de drapeaux par frame : I-frame,
+supprimée, dupliquée, touchée par une destruction) et l'adresse des images à
+montrer ; il dessine la timeline et gère son zoom seul.
+
+| Requête | Rôle |
+|---|---|
+| `POST /api/videos?gop=&maxMb=` | importe une vidéo : conversion en AVI MPEG-4, index des frames |
+| `GET /api/videos/{id}/frames/{n}/original.jpg`, `moshed.jpg?h=` | les deux aperçus ; `h` est le hash de l'état moshé, qui rend l'adresse stable |
+| `POST /api/videos/{id}/frames/{n}/delete`, `duplicate`, `clear` | le montage |
+| `POST /api/videos/{id}/script/undo`, `redo`, `reset` | l'historique du montage |
+| `GET /api/videos/{id}/destruction/estimate` | ce qu'une passe toucherait, annoncé avant de détruire |
+| `POST /api/videos/{id}/destruction` (+ `/undo`, `/redo`, `/reset`) | la destruction d'octets et son journal |
+| `POST /api/videos/{id}/playback?frame=` | prépare la lecture autour d'une frame : deux séquences de JPEG |
+| `GET /api/videos/{id}/export` | l'AVI moshé, nommé `…-moshed.avi` |
+
+Pour une I-frame supprimée, l'aperçu moshé montre la première frame survivante qui
+suit : c'est elle qui joue à cette place, et elle qui porte la bavure.
 
 ### Sous-module DataGlitchCore
 
-Consommé en **sous-module git** (`/DataGlitchCore`) + `ProjectReference`,
-pas en paquet NuGet : encore en co-développement actif avec ce dépôt-ci, donc
-aucun cycle publier/consommer à chaque correction.
+Consommé en **sous-module git** (`/DataGlitchCore`) + `ProjectReference`, en
+attendant sa publication en paquet NuGet (`DataGlitchCore`), qui le remplacera.
 
 ```bash
 git clone --recurse-submodules <url-de-ce-dépôt>
@@ -52,16 +74,25 @@ git submodule update --init
 
 ## Lancer
 
+Il faut le SDK .NET 9, **Node.js** (version LTS, la compilation construit aussi le
+front) et ffmpeg/ffprobe, embarqués dans `ffmpeg-bin/` à côté de l'application ou
+présents sur le PATH.
+
 ```bash
-# web
+# web, sur http://localhost:5065
 dotnet run --project src/DataMosher.App --launch-profile http
 
 # natif (macOS/Windows)
 dotnet run --project src/DataMosher.Desktop
+
+# le front avec rechargement à chaud : l'API tourne à côté, ng serve lui renvoie /api
+dotnet run --project src/DataMosher.App --launch-profile http -p:SkipWebBuild=true
+cd src/DataMosher.Web && npm start   # http://localhost:4200
 ```
 
 ## Tester
 
 ```bash
-dotnet test
+dotnet test                          # moteur et API (ffmpeg requis)
+cd src/DataMosher.Web && npm test    # logique du front
 ```
