@@ -1,0 +1,268 @@
+using System.Globalization;
+using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
+using System.Text;
+using DataGlitchCore.Core;
+using DataMosher.Core;
+
+namespace DataMosher.Server;
+
+/// <summary>
+/// Une vidéo importée et tout ce qui la suit : l'AVI source, le montage
+/// (<see cref="MoshScript"/>) et la destruction d'octets (son propre journal),
+/// les aperçus et les clips de lecture, rangés dans un dossier temporaire qui
+/// lui appartient. Toutes les opérations passent une à une par
+/// <see cref="Gate"/> : rendu de l'AVI moshé et extractions ffmpeg ne doivent
+/// jamais se croiser.
+/// </summary>
+public sealed class MoshSession
+{
+    /// <summary>
+    /// Au-delà de ce nombre de frames de sortie, seule une fenêtre centrée sur
+    /// la tête de lecture est extraite et jouée : un long clip remplirait sinon
+    /// le disque à chaque édition, et un navigateur peinerait à le précharger.
+    /// </summary>
+    public const int MaxPlaybackFrames = 1200;
+
+    private readonly FfmpegRunner _runner;
+    private readonly FrameCache _origCache;
+    private readonly FrameCache _moshCache;
+
+    // Identité de chaque passe, attribuée une fois pour toutes : annuler et
+    // rétablir remettent en jeu les mêmes objets, donc revenir à un état déjà
+    // rendu retrouve sa clé de cache.
+    private readonly ConditionalWeakTable<DestructionBatch, string> _batchIds = new();
+    private long _batchSeq;
+    private string? _lastRenderedHash;
+
+    public MoshSession(
+        string id, string directory, string fileName, FileBuffer buffer, IReadOnlyList<VideoFrame> frames,
+        string sourceAviPath, int maxMb, double fps, FfmpegRunner runner)
+    {
+        Id = id;
+        Directory = directory;
+        FileName = fileName;
+        Buffer = buffer;
+        Frames = frames;
+        SourceAviPath = sourceAviPath;
+        MaxMb = maxMb;
+        _runner = runner;
+        Journal = new OperationJournal(buffer);
+        Bent = new bool[frames.Count];
+        Fps = fps;
+        _origCache = new FrameCache(Path.Combine(directory, "cache-orig"));
+        _moshCache = new FrameCache(Path.Combine(directory, "cache-mosh"));
+    }
+
+    public string Id { get; }
+    public string Directory { get; }
+    public string FileName { get; }
+    public FileBuffer Buffer { get; }
+    public IReadOnlyList<VideoFrame> Frames { get; }
+    public string SourceAviPath { get; }
+    public int MaxMb { get; }
+    public double Fps { get; }
+    public MoshScript Script { get; } = new();
+    public OperationJournal Journal { get; }
+    public SemaphoreSlim Gate { get; } = new(1, 1);
+
+    /// <summary>
+    /// Frames touchées par une passe de destruction, tenues à jour à chaque
+    /// action plutôt que recalculées à chaque rendu.
+    /// </summary>
+    public bool[] Bent { get; private set; }
+
+    internal long LastUse { get; set; }
+
+    /// <summary>L'AVI moshé : un seul fichier, réécrit quand l'état change.</summary>
+    private string MoshedAviPath => Path.Combine(Directory, "mosh.avi");
+
+    // ---------- état ----------
+
+    /// <summary>
+    /// Le montage et la destruction modifient chacun ce que montre le rendu
+    /// moshé : la clé de cache dépend des deux.
+    /// </summary>
+    public string CombinedHash() => $"{Script.ComputeHash()}-{JournalHash()}";
+
+    private string JournalHash()
+    {
+        if (!Journal.CanUndo) return "0";
+        string text = string.Join('|', Journal.History.Select(BatchId));
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)))[..16];
+    }
+
+    private string BatchId(DestructionBatch batch) =>
+        _batchIds.GetValue(batch, _ => (++_batchSeq).ToString(CultureInfo.InvariantCulture));
+
+    // ---------- montage ----------
+
+    /// <summary>Supprime une I-frame, ou la restaure si elle l'était.</summary>
+    public bool ToggleDelete(int frame)
+    {
+        if (!IsFrame(frame) || !Frames[frame].IsKeyframe) return false;
+        if (Script.EffectivePlan().GetValueOrDefault(frame) is DeleteFrame) Script.Apply(new ClearFrame(frame));
+        else Script.Apply(new DeleteFrame(frame));
+        return true;
+    }
+
+    /// <summary>Duplique une P-frame : l'effet de bloom.</summary>
+    public bool Duplicate(int frame, int times)
+    {
+        if (!IsFrame(frame) || Frames[frame].IsKeyframe) return false;
+        Script.Apply(new DuplicateFrame(frame, Math.Clamp(times, 2, 40)));
+        return true;
+    }
+
+    /// <summary>Retire l'édition portée par une frame.</summary>
+    public bool Clear(int frame)
+    {
+        if (!IsFrame(frame) || !Script.EffectivePlan().ContainsKey(frame)) return false;
+        Script.Apply(new ClearFrame(frame));
+        return true;
+    }
+
+    // ---------- destruction d'octets ----------
+
+    /// <summary>
+    /// Taille de bloc réellement appliquée : le moteur la relève au minimum utile
+    /// de l'opérateur, en deçà duquel il ne changerait aucun octet.
+    /// </summary>
+    public static int EffectiveBlockSize(DestructionOperator op, int blockSize) =>
+        Math.Max(DestructionEngine.MinBlockSize(op), Math.Clamp(blockSize, 1, 512));
+
+    public DestructionMask Mask(FrameScope scope, int frame) => AviRegions.Build(Frames, scope, frame);
+
+    public DestructionBatch? Destroy(FrameScope scope, int frame, DestructionOptions options)
+    {
+        var mask = Mask(scope, frame);
+        if (mask.Regions.Count == 0) return null;
+        var batch = DestructionEngine.BuildBatch(Buffer, options, mask);
+        if (batch.EditCount == 0) return null;
+        Journal.Apply(batch);
+        MarkBent(Bent, batch);
+        return batch;
+    }
+
+    /// <summary>
+    /// Après un annuler, un rétablir ou un retour à l'original, les marques se
+    /// refont depuis l'historique restant : un annuler peut retirer la seule
+    /// marque d'une frame.
+    /// </summary>
+    public void RecomputeBent()
+    {
+        var marks = new bool[Frames.Count];
+        foreach (var batch in Journal.History) MarkBent(marks, batch);
+        Bent = marks;
+    }
+
+    private void MarkBent(bool[] marks, DestructionBatch batch)
+    {
+        foreach (var edit in batch.Edits)
+        {
+            var owner = Frames.FirstOrDefault(f =>
+                edit.Offset >= f.DestroyableStart && edit.Offset < f.DestroyableStart + f.DestroyableLength);
+            if (owner is not null) marks[owner.Number] = true;
+        }
+    }
+
+    // ---------- aperçus ----------
+
+    /// <summary>La frame source, en JPEG, mise en cache pour toute la session.</summary>
+    public async Task<string> OriginalImageAsync(int frame, CancellationToken ct)
+    {
+        string key = $"f{frame}";
+        if (_origCache.TryGet(key, out string path)) return path;
+        path = _origCache.Reserve(key);
+        await FfmpegThumbnails.ExtractFrameByIndexAsync(_runner, SourceAviPath, frame, path, ct);
+        return path;
+    }
+
+    /// <summary>
+    /// La même position dans le rendu moshé courant. Pour une frame supprimée,
+    /// c'est la première frame survivante qui suit : elle joue à cette place,
+    /// et c'est elle qui porte la bavure. Null seulement si la sortie est vide.
+    /// </summary>
+    public async Task<string?> MoshedImageAsync(int frame, CancellationToken ct)
+    {
+        var mapped = AviWriter.MapToOutputFrameNumbers(Frames, Script);
+        int outputIndex = AviWriter.FindOutputIndex(mapped, frame);
+        if (outputIndex < 0) return null;
+
+        string hash = CombinedHash();
+        string key = $"{hash}-{outputIndex}";
+        if (_moshCache.TryGet(key, out string path)) return path;
+        path = _moshCache.Reserve(key);
+        await EnsureMoshedRenderAsync(hash, ct);
+        await FfmpegThumbnails.ExtractFrameByIndexAsync(_runner, MoshedAviPath, outputIndex, path, ct);
+        return path;
+    }
+
+    /// <summary>
+    /// Garde l'AVI moshé aligné sur l'état courant, sans jamais le refaire deux
+    /// fois pour le même état.
+    /// </summary>
+    private async Task EnsureMoshedRenderAsync(string hash, CancellationToken ct)
+    {
+        if (_lastRenderedHash == hash) return;
+        var bytes = AviWriter.Render(Buffer, Script);
+        // Invalidé AVANT d'écrire : une écriture interrompue laisserait sinon un
+        // fichier tronqué que l'ancien hash ferait passer pour à jour.
+        _lastRenderedHash = null;
+        await File.WriteAllBytesAsync(MoshedAviPath, bytes, ct);
+        _lastRenderedHash = hash;
+    }
+
+    // ---------- lecture ----------
+
+    /// <summary>
+    /// Prépare la lecture autour d'une frame : les JPEG originaux (extraits une
+    /// fois par import) et ceux du rendu moshé courant, dans la fenêtre jouée.
+    /// </summary>
+    public async Task<PlaybackDto> PreparePlaybackAsync(int frame, CancellationToken ct)
+    {
+        string hash = CombinedHash();
+        await EnsureMoshedRenderAsync(hash, ct);
+
+        var mapped = AviWriter.MapToOutputFrameNumbers(Frames, Script);
+        if (mapped.Count == 0)
+            throw new InvalidOperationException("Rien à lire : toutes les frames sont supprimées.");
+
+        int center = Math.Max(0, AviWriter.FindOutputIndex(mapped, frame));
+        int start = 0, end = mapped.Count;
+        if (mapped.Count > MaxPlaybackFrames)
+        {
+            start = Math.Clamp(center - MaxPlaybackFrames / 2, 0, mapped.Count - MaxPlaybackFrames);
+            end = start + MaxPlaybackFrames;
+        }
+
+        string origDir = PlaybackDirectory("orig", "orig");
+        if (!System.IO.Directory.Exists(origDir) || !System.IO.Directory.EnumerateFiles(origDir, "*.jpg").Any())
+            await FfmpegFrames.ExtractAllAsync(_runner, SourceAviPath, origDir, ct: ct);
+
+        bool windowed = end - start < mapped.Count;
+        string moshClip = windowed ? $"{hash}-w{start}" : hash;
+        string moshDir = PlaybackDirectory(moshClip, "mosh");
+        if (!System.IO.Directory.Exists(moshDir) || !System.IO.Directory.EnumerateFiles(moshDir, "*.jpg").Any())
+        {
+            await FfmpegFrames.ExtractAllAsync(
+                _runner, MoshedAviPath, moshDir,
+                rangeStart: windowed ? start : null,
+                rangeEndExclusive: windowed ? end : null,
+                ct: ct);
+        }
+
+        return new PlaybackDto("orig", moshClip, start, end, mapped.Skip(start).Take(end - start).ToArray(), Fps);
+    }
+
+    /// <summary>Dossier des JPEG d'un clip : « orig » pour la source, le hash de l'état pour un rendu moshé.</summary>
+    public string PlaybackDirectory(string clip, string kind) => Path.Combine(Directory, "playback", clip, kind);
+
+    // ---------- export ----------
+
+    public byte[] Export() => AviWriter.Render(Buffer, Script);
+
+    public string ExportName => Path.GetFileNameWithoutExtension(FileName) + "-moshed.avi";
+
+    private bool IsFrame(int frame) => frame >= 0 && frame < Frames.Count;
+}

@@ -1,9 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
 
   <ItemGroup>
-    <!-- DataMosher.Core arrive de façon transitive via DataMosher.Ui :
-         App n'utilise aucun type du moteur directement. -->
-    <ProjectReference Include="..\DataMosher.Ui\DataMosher.Ui.csproj" />
+    <!-- L'API et le front vivent dans DataMosher.Server, partagée avec
+         DataMosher.Desktop : cette application ne fait que les servir. -->
+    <ProjectReference Include="..\DataMosher.Server\DataMosher.Server.csproj" />
   </ItemGroup>
 
   <PropertyGroup>

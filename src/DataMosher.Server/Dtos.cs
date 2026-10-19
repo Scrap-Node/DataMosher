@@ -1,0 +1,58 @@
+using DataGlitchCore.Core;
+using DataMosher.Core;
+
+namespace DataMosher.Server;
+
+/// <summary>Bornes de l'import : cap RAM (Mo), taille maximale du fichier envoyé, GOP par défaut.</summary>
+public sealed record LimitsDto(int DefaultMaxMb, int MaxMbCeiling, int MaxUploadMb, int DefaultGop);
+
+/// <summary>Un historique : nombre d'entrées, et ce qu'on peut annuler ou rétablir.</summary>
+public sealed record HistoryDto(int Count, bool CanUndo, bool CanRedo);
+
+/// <summary>
+/// L'état d'une vidéo, renvoyé après chaque action. <see cref="Frames"/> porte
+/// une valeur par frame, en drapeaux : 1 I-frame, 2 supprimée, 4 dupliquée,
+/// 8 touchée par une destruction d'octets. <see cref="Duplicates"/> donne le
+/// nombre de copies des frames dupliquées. <see cref="Hash"/> identifie l'état
+/// du rendu moshé : il sert de clé aux images.
+/// </summary>
+public sealed record MoshStateDto(
+    string Id,
+    string FileName,
+    bool Truncated,
+    int MaxMb,
+    int FrameCount,
+    int KeyframeCount,
+    double Fps,
+    int OutputFrames,
+    int[] Frames,
+    Dictionary<int, int> Duplicates,
+    string Hash,
+    HistoryDto Script,
+    HistoryDto Journal);
+
+/// <summary>Ce qu'une passe toucherait, pour l'annoncer avant de détruire.</summary>
+public sealed record EstimateDto(int Regions, long Bytes, int Blocks, int EffectiveBlockSize);
+
+/// <summary>Une passe de destruction d'octets, telle que l'inspecteur la règle.</summary>
+public sealed record DestructionRequest(
+    FrameScope Scope,
+    int Frame,
+    DestructionOperator Operator,
+    double Density,
+    int BlockSize,
+    int XorMask,
+    int FixedValue,
+    int BitRotate,
+    int MaxShiftBlocks,
+    int? Seed);
+
+/// <summary>Résultat d'une action : l'état à jour, et si elle a changé quelque chose.</summary>
+public sealed record ActionResult(bool Changed, MoshStateDto State);
+
+/// <summary>
+/// Un clip prêt à jouer : les images de la fenêtre [<see cref="Start"/>,
+/// <see cref="End"/>) du rendu moshé, et pour chacune la frame source
+/// correspondante (<see cref="Mapped"/>), dont on montre l'original en regard.
+/// </summary>
+public sealed record PlaybackDto(string OrigClip, string MoshClip, int Start, int End, int[] Mapped, double Fps);

@@ -1,0 +1,292 @@
+using System.Globalization;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using DataMosher.Core;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace DataMosher.Server.Tests;
+
+/// <summary>
+/// L'API telle que le front l'appelle, sur un serveur de test en mémoire. La
+/// vidéo est fabriquée par ffmpeg (mire de test, 40 frames, GOP de 10), comme
+/// les fixtures des tests du moteur : ffmpeg doit être sur le PATH.
+/// </summary>
+public sealed class ApiTests : IAsyncLifetime
+{
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
+    {
+        Converters = { new JsonStringEnumConverter() },
+    };
+
+    private static readonly Lazy<byte[]> Mp4 = new(MakeMp4);
+
+    private WebApplication _app = null!;
+    private HttpClient _client = null!;
+
+    public async Task InitializeAsync()
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.AddDataMosher();
+        _app = builder.Build();
+        _app.MapDataMosherApi();
+        await _app.StartAsync();
+        _client = _app.GetTestClient();
+    }
+
+    public async Task DisposeAsync() => await _app.DisposeAsync();
+
+    private MoshSessionStore Store => _app.Services.GetRequiredService<MoshSessionStore>();
+
+    // ---------- import ----------
+
+    [Fact]
+    public async Task Import_ConvertsTheVideoAndDescribesItsFrames()
+    {
+        var state = await ImportAsync(gop: 10);
+
+        Assert.Equal("essai.mp4", state.FileName);
+        Assert.Equal(40, state.FrameCount);
+        Assert.Equal(4, state.KeyframeCount);
+        Assert.Equal(40, state.Frames.Length);
+        Assert.Equal(1, state.Frames[0] & 1);
+        Assert.Equal(1, state.Frames[10] & 1);
+        Assert.Equal(0, state.Frames[5] & 1);
+        Assert.Equal(40, state.OutputFrames);
+        Assert.False(state.Script.CanUndo);
+        Assert.True(Directory.Exists(Path.Combine(Store.Root, state.Id)));
+    }
+
+    [Fact]
+    public async Task Import_RefusesWhatFfmpegCannotRead()
+    {
+        var response = await PostVideoAsync(Encoding.ASCII.GetBytes("pas une vidéo"), "note.mp4");
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.StartsWith("Import impossible", await DetailAsync(response));
+    }
+
+    // ---------- montage ----------
+
+    [Fact]
+    public async Task DeletingAnIFrameShowsInTheStateAndIsUndoable()
+    {
+        var state = await ImportAsync(gop: 10);
+
+        var deleted = await PostAsync<ActionResult>($"/api/videos/{state.Id}/frames/10/delete");
+        Assert.True(deleted.Changed);
+        Assert.Equal(2, deleted.State.Frames[10] & 2);
+        Assert.Equal(39, deleted.State.OutputFrames);
+        Assert.NotEqual(state.Hash, deleted.State.Hash);
+
+        var undone = await PostAsync<ActionResult>($"/api/videos/{state.Id}/script/undo");
+        Assert.True(undone.Changed);
+        Assert.Equal(0, undone.State.Frames[10] & 2);
+        Assert.True(undone.State.Script.CanRedo);
+
+        var redone = await PostAsync<ActionResult>($"/api/videos/{state.Id}/script/redo");
+        Assert.Equal(2, redone.State.Frames[10] & 2);
+
+        var reset = await PostAsync<ActionResult>($"/api/videos/{state.Id}/script/reset");
+        Assert.Equal(0, reset.State.Script.Count);
+        Assert.Equal(40, reset.State.OutputFrames);
+    }
+
+    [Fact]
+    public async Task OnlyIFramesCanBeDeleted_AndOnlyPFramesDuplicated()
+    {
+        var state = await ImportAsync(gop: 10);
+
+        Assert.False((await PostAsync<ActionResult>($"/api/videos/{state.Id}/frames/5/delete")).Changed);
+        Assert.False((await PostAsync<ActionResult>($"/api/videos/{state.Id}/frames/10/duplicate?times=4")).Changed);
+
+        var duplicated = await PostAsync<ActionResult>($"/api/videos/{state.Id}/frames/5/duplicate?times=4");
+        Assert.True(duplicated.Changed);
+        Assert.Equal(4, duplicated.State.Frames[5] & 4);
+        Assert.Equal(4, duplicated.State.Duplicates[5]);
+        Assert.Equal(43, duplicated.State.OutputFrames);
+
+        var cleared = await PostAsync<ActionResult>($"/api/videos/{state.Id}/frames/5/clear");
+        Assert.True(cleared.Changed);
+        Assert.Empty(cleared.State.Duplicates);
+    }
+
+    // ---------- destruction ----------
+
+    [Fact]
+    public async Task Estimate_SaysWhatAPassWouldTouch()
+    {
+        var state = await ImportAsync(gop: 10);
+        var all = await _client.GetFromJsonAsync<EstimateDto>(
+            $"/api/videos/{state.Id}/destruction/estimate?scope=All&frame=0&op=Xor&blockSize=64", Json);
+        var keys = await _client.GetFromJsonAsync<EstimateDto>(
+            $"/api/videos/{state.Id}/destruction/estimate?scope=KeyframesOnly&frame=0&op=Xor&blockSize=64", Json);
+        var one = await _client.GetFromJsonAsync<EstimateDto>(
+            $"/api/videos/{state.Id}/destruction/estimate?scope=CurrentFrame&frame=3&op=Xor&blockSize=64", Json);
+
+        Assert.Equal(40, all!.Regions);
+        Assert.Equal(4, keys!.Regions);
+        Assert.Equal(1, one!.Regions);
+        Assert.True(all.Bytes > keys.Bytes);
+        Assert.Equal(64, all.EffectiveBlockSize);
+
+        // la répétition de motif relève la taille de bloc à son minimum utile
+        var repeat = await _client.GetFromJsonAsync<EstimateDto>(
+            $"/api/videos/{state.Id}/destruction/estimate?scope=All&frame=0&op=DuplicateBlock&blockSize=1", Json);
+        Assert.True(repeat!.EffectiveBlockSize > 1);
+    }
+
+    [Fact]
+    public async Task Destruction_MarksTheTouchedFrames_AndItsJournalUndoes()
+    {
+        var state = await ImportAsync(gop: 10);
+        var request = new DestructionRequest(
+            FrameScope.CurrentFrame, 3, DataGlitchCore.Core.DestructionOperator.Xor, 1.0, 16, 0xFF, 0xFF, 1, 8, 42);
+
+        var response = await _client.PostAsJsonAsync($"/api/videos/{state.Id}/destruction", request, Json);
+        var destroyed = (await response.Content.ReadFromJsonAsync<ActionResult>(Json))!;
+        Assert.True(destroyed.Changed);
+        Assert.Equal(8, destroyed.State.Frames[3] & 8);
+        Assert.Equal(0, destroyed.State.Frames[4] & 8);
+        Assert.Equal(1, destroyed.State.Journal.Count);
+
+        var undone = await PostAsync<ActionResult>($"/api/videos/{state.Id}/destruction/undo");
+        Assert.True(undone.Changed);
+        Assert.Equal(0, undone.State.Frames[3] & 8);
+        Assert.Equal(state.Hash, undone.State.Hash);
+
+        var reset = await PostAsync<ActionResult>($"/api/videos/{state.Id}/destruction/reset");
+        Assert.False(reset.State.Journal.CanRedo);
+    }
+
+    // ---------- aperçus, lecture, export ----------
+
+    [Fact]
+    public async Task Previews_AreJpegs_AndAStaleStateIsRefused()
+    {
+        var state = await ImportAsync(gop: 10);
+
+        var original = await _client.GetAsync($"/api/videos/{state.Id}/frames/12/original.jpg");
+        Assert.Equal("image/jpeg", original.Content.Headers.ContentType?.MediaType);
+        var moshed = await _client.GetAsync($"/api/videos/{state.Id}/frames/12/moshed.jpg?h={state.Hash}");
+        Assert.Equal("image/jpeg", moshed.Content.Headers.ContentType?.MediaType);
+
+        var deleted = await PostAsync<ActionResult>($"/api/videos/{state.Id}/frames/10/delete");
+        var stale = await _client.GetAsync($"/api/videos/{state.Id}/frames/12/moshed.jpg?h={state.Hash}");
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+
+        // une I-frame supprimée montre la frame qui joue à sa place : celle qui porte la bavure
+        var smear = await _client.GetAsync($"/api/videos/{state.Id}/frames/10/moshed.jpg?h={deleted.State.Hash}");
+        Assert.Equal("image/jpeg", smear.Content.Headers.ContentType?.MediaType);
+        var next = await _client.GetAsync($"/api/videos/{state.Id}/frames/11/moshed.jpg?h={deleted.State.Hash}");
+        Assert.Equal(await next.Content.ReadAsByteArrayAsync(), await smear.Content.ReadAsByteArrayAsync());
+    }
+
+    [Fact]
+    public async Task Playback_PreparesBothSequences()
+    {
+        var state = await ImportAsync(gop: 10);
+        await PostAsync<ActionResult>($"/api/videos/{state.Id}/frames/10/delete");
+
+        var clip = await PostAsync<PlaybackDto>($"/api/videos/{state.Id}/playback?frame=0");
+        Assert.Equal(0, clip.Start);
+        Assert.Equal(39, clip.End);
+        Assert.DoesNotContain(10, clip.Mapped);
+        Assert.Equal(25, clip.Fps, 0);
+
+        var mosh = await _client.GetAsync($"/api/videos/{state.Id}/playback/{clip.MoshClip}/mosh/0.jpg");
+        Assert.Equal("image/jpeg", mosh.Content.Headers.ContentType?.MediaType);
+        var orig = await _client.GetAsync($"/api/videos/{state.Id}/playback/{clip.OrigClip}/orig/{clip.Mapped[^1]}.jpg");
+        Assert.Equal("image/jpeg", orig.Content.Headers.ContentType?.MediaType);
+
+        // un nom de clip qui sortirait du dossier n'atteint jamais le disque
+        Assert.Equal(HttpStatusCode.NotFound, (await _client.GetAsync($"/api/videos/{state.Id}/playback/..%2F..%2Fx/mosh/0.jpg")).StatusCode);
+    }
+
+    [Fact]
+    public async Task Export_NamesTheMoshedAvi()
+    {
+        var state = await ImportAsync(gop: 10);
+        await PostAsync<ActionResult>($"/api/videos/{state.Id}/frames/10/delete");
+
+        var export = await _client.GetAsync($"/api/videos/{state.Id}/export");
+        Assert.Equal("essai-moshed.avi", export.Content.Headers.ContentDisposition?.FileName?.Trim('"'));
+        var bytes = await export.Content.ReadAsByteArrayAsync();
+        Assert.Equal("RIFF", Encoding.ASCII.GetString(bytes, 0, 4));
+    }
+
+    [Fact]
+    public async Task Delete_ForgetsTheVideoAndItsFolder()
+    {
+        var state = await ImportAsync(gop: 10);
+        string dir = Path.Combine(Store.Root, state.Id);
+        Assert.Equal(HttpStatusCode.NoContent, (await _client.DeleteAsync($"/api/videos/{state.Id}")).StatusCode);
+        Assert.False(Directory.Exists(dir));
+
+        var gone = await _client.GetAsync($"/api/videos/{state.Id}");
+        Assert.Equal(HttpStatusCode.NotFound, gone.StatusCode);
+        Assert.Contains("réimporte", await DetailAsync(gone));
+    }
+
+    // ---------- outils ----------
+
+    /// <summary>Mire de test en MP4 : 40 frames à 25 im/s, 160×120, encodeur mpeg4 natif.</summary>
+    private static byte[] MakeMp4()
+    {
+        var runner = FfmpegRunner.Resolve(Path.GetTempPath());
+        string path = Path.Combine(Path.GetTempPath(), $"datamosher-test-{Guid.NewGuid():N}.mp4");
+        try
+        {
+            var result = runner.RunFfmpegAsync(
+            [
+                "-y", "-hide_banner", "-loglevel", "error",
+                "-f", "lavfi", "-i", "testsrc=duration=1.6:size=160x120:rate=25",
+                "-c:v", "mpeg4", path,
+            ]).GetAwaiter().GetResult();
+            Assert.True(result.Success, result.StandardError);
+            return File.ReadAllBytes(path);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    private async Task<MoshStateDto> ImportAsync(int gop)
+    {
+        var response = await PostVideoAsync(Mp4.Value, "essai.mp4", gop: gop);
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        return (await response.Content.ReadFromJsonAsync<MoshStateDto>(Json))!;
+    }
+
+    private Task<HttpResponseMessage> PostVideoAsync(byte[] body, string name, int maxMb = 200, int gop = 12)
+    {
+        var content = new ByteArrayContent(body);
+        content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+        var request = new HttpRequestMessage(HttpMethod.Post, string.Create(CultureInfo.InvariantCulture, $"/api/videos?gop={gop}&maxMb={maxMb}"))
+        {
+            Content = content,
+        };
+        request.Headers.Add("X-File-Name", Uri.EscapeDataString(name));
+        return _client.SendAsync(request);
+    }
+
+    private async Task<T> PostAsync<T>(string url)
+    {
+        var response = await _client.PostAsync(url, null);
+        response.EnsureSuccessStatusCode();
+        return (await response.Content.ReadFromJsonAsync<T>(Json))!;
+    }
+
+    private static async Task<string> DetailAsync(HttpResponseMessage response)
+    {
+        using var problem = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        return problem.RootElement.GetProperty("detail").GetString() ?? "";
+    }
+}

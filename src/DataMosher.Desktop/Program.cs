@@ -1,4 +1,4 @@
-using DataMosher.Ui;
+using DataMosher.Server;
 using Photino.NET;
 
 // ------------------------------------------------------------------
@@ -9,11 +9,11 @@ using Photino.NET;
 // sur .NET 8 et 9 (cf. DataBender.Desktop, où ce contournement a été validé
 // en premier). Il bloque le premier rendu.
 //
-// On contourne entièrement ce pont cassé : Kestrel + Blazor Server tournent
-// normalement dans CE process (exactement le même moteur que l'app web,
-// déjà testée), et Photino.NET "brut" (sans .Blazor) ouvre juste une
-// fenêtre native chargeant l'URL locale — comme un navigateur le ferait,
-// mais sans barre d'adresse, sans onglets, et sans jamais lancer Safari.
+// Kestrel tourne donc dans CE process et sert exactement ce que sert l'app
+// web : l'API et le front Angular de DataMosher.Server. Photino.NET "brut"
+// (sans .Blazor) ouvre juste une fenêtre native chargeant l'URL locale —
+// comme un navigateur le ferait, mais sans barre d'adresse, sans onglets,
+// et sans jamais lancer Safari.
 // ------------------------------------------------------------------
 
 internal static class Program
@@ -47,24 +47,10 @@ internal static class Program
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Logging.SetMinimumLevel(LogLevel.Warning);
 
-        builder.Services.AddRazorComponents()
-            .AddInteractiveServerComponents();
-
-        // InputFile passe par le circuit SignalR de Blazor Server : sans
-        // relever cette limite (32 Ko par défaut), l'upload d'une vidéo
-        // échouerait bien avant d'atteindre FfmpegImport.
-        builder.Services.Configure<Microsoft.AspNetCore.SignalR.HubOptions>(o =>
-            o.MaximumReceiveMessageSize = 300 * 1024 * 1024);
+        builder.AddDataMosher();
 
         var app = builder.Build();
-
-        app.UseAntiforgery();
-        app.MapStaticAssets();
-        // JPEG de lecture (voir le plan §7) : même endpoint HTTP local que
-        // DataMosher.App, servi par le même Kestrel in-process.
-        app.MapMoshPlayback();
-        app.MapRazorComponents<DataMosher.Desktop.App>()
-            .AddInteractiveServerRenderMode();
+        app.MapDataMosher();
 
         // Démarrage synchrone volontaire (cf. règle 2 ci-dessus).
         app.Start();

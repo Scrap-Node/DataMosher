@@ -10,3 +10,6 @@ tools/ffmpeg/osx-x64/
 tools/ffmpeg/win-x64/
 tools/ffmpeg/win-arm64/
 tools/ffmpeg/LICENSE-LGPLv3.txt
+
+# Front Angular compilé par DataMosher.Server (ng build)
+src/DataMosher.Server/wwwroot/
