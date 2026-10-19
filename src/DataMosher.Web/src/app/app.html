@@ -1,0 +1,43 @@
+<scrap-shell>
+  <div scrapShellBrand class="brand">
+    <span class="mark" aria-hidden="true"><scrap-icon name="film" [size]="16" /></span>
+    DataMosher
+  </div>
+
+  <header scrapShellHead class="head">
+    @if (ws.state(); as state) {
+      <div class="file">
+        <span>{{ state.fileName }}</span>
+        <small>{{ summary() }}</small>
+      </div>
+    }
+    <span class="spacer"></span>
+    <scrap-theme-toggle />
+    <button
+      scrap-button
+      variant="secondary"
+      size="s"
+      [disabled]="!ws.state()"
+      (click)="ws.exportFile()"
+    >
+      <scrap-icon name="download" [size]="16" /> Exporter
+    </button>
+  </header>
+
+  <main scrapShellMain>
+    <dm-stage />
+  </main>
+
+  <aside scrapShellAside aria-label="Réglages">
+    <dm-inspector />
+  </aside>
+
+  <scrap-statusbar scrapShellStatus>
+    <span scrapStatusItem role="status">{{ status() }}</span>
+    <span scrapStatusSpacer></span>
+    @if (ws.state(); as state) {
+      <span scrapStatusItem>{{ state.script.count }} édition(s) de montage</span>
+      <span scrapStatusItem>{{ state.journal.count }} passe(s) de destruction</span>
+    }
+  </scrap-statusbar>
+</scrap-shell>

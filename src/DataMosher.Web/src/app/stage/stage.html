@@ -1,0 +1,116 @@
+@if (ws.state(); as state) {
+  <section class="viz" aria-label="Timeline et aperçus" (contextmenu)="onContextMenu($event)">
+    <div class="viewbar">
+      <div
+        class="overview"
+        title="Cliquer ou glisser pour déplacer la vue"
+        (pointerdown)="onOverviewDown($event)"
+        (pointermove)="onOverviewMove($event)"
+        (pointerup)="onOverviewUp()"
+        (pointercancel)="onOverviewUp()"
+      >
+        <canvas #overviewCanvas></canvas>
+        <div
+          class="ov-window"
+          [style.left.%]="overview().windowLeft"
+          [style.width.%]="overview().windowWidth"
+        ></div>
+        <div class="ov-head" [style.left.%]="overview().head"></div>
+      </div>
+      <div class="zoomctl">
+        <span class="axis">{{ ws.spanLabel() }} visibles, ×{{ magnification() }}</span>
+        <button
+          scrap-icon-button
+          size="s"
+          label="Dézoomer"
+          [disabled]="ws.view().isFull"
+          (click)="ws.zoomOut()"
+        >
+          <scrap-icon name="minus" [size]="16" />
+        </button>
+        <button scrap-icon-button size="s" label="Zoomer" (click)="ws.zoomIn()">
+          <scrap-icon name="plus" [size]="16" />
+        </button>
+        <button
+          scrap-button
+          variant="ghost"
+          size="s"
+          scrapTooltip="Voir toute la timeline"
+          [disabled]="ws.view().isFull"
+          (click)="ws.zoomAll()"
+        >
+          Tout
+        </button>
+      </div>
+    </div>
+
+    <div class="lane timeline-lane">
+      <div class="lane-head">
+        <span class="tag">Timeline</span>
+        <span class="axis">un tic = une frame</span>
+      </div>
+      <div
+        class="screen timeline"
+        role="slider"
+        tabindex="0"
+        aria-label="Frame courante"
+        aria-valuemin="0"
+        [attr.aria-valuemax]="state.frameCount - 1"
+        [attr.aria-valuenow]="ws.currentFrame()"
+        (click)="onTimelineClick($event)"
+        (wheel)="onWheel($event)"
+      >
+        <canvas #timelineCanvas></canvas>
+        <div class="playhead" [hidden]="!head().visible" [style.left.%]="head().left"></div>
+      </div>
+    </div>
+
+    <div class="lanes" [class.swapped]="ws.swapped()">
+      <div class="lane">
+        <div class="lane-head"><span class="tag">Original</span></div>
+        <div class="screen picture">
+          @if (ws.originalUrl(); as url) {
+            <img [src]="url" alt="Frame originale" />
+          }
+        </div>
+      </div>
+      <div class="lane">
+        <div class="lane-head">
+          <span class="tag">Moshé</span>
+          @if (ws.previewBusy()) {
+            <span class="axis">rendu…</span>
+          }
+        </div>
+        <div class="screen picture">
+          @if (ws.moshedUrl(); as url) {
+            <img
+              [src]="url"
+              [hidden]="moshedFailed()"
+              alt="Frame moshée"
+              (load)="onMoshedSettled(false)"
+              (error)="onMoshedSettled(true)"
+            />
+          }
+          @if (moshedFailed()) {
+            <p class="gone">Aucune image à montrer pour cette position.</p>
+          }
+        </div>
+      </div>
+    </div>
+
+    <div class="foot">
+      <span class="tag">
+        {{ editCount() }} édition(s) de montage, {{ passCount() }} passe(s) de destruction
+      </span>
+      <span class="keys"><kbd scrap-kbd>Clic droit</kbd> inverser les écrans</span>
+    </div>
+  </section>
+} @else {
+  <div class="blank">
+    <scrap-empty-state
+      icon="film"
+      title="Aucune vidéo"
+      message="Charge une vidéo dans Fichier : elle est convertie en AVI MPEG-4 à l'import. Parcours ensuite la timeline, supprime des I-frames pour provoquer la bavure, ou duplique des P-frames pour un effet de bloom."
+    />
+  </div>
+}

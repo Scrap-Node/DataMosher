@@ -1,0 +1,5 @@
+# Dépendances et caches du front
+/node_modules
+/.angular
+/dist
+npm-debug.log

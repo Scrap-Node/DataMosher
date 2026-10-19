@@ -1,0 +1,241 @@
+import {
+  ChangeDetectionStrategy,
+  Component,
+  DestroyRef,
+  ElementRef,
+  afterRenderEffect,
+  computed,
+  effect,
+  inject,
+  signal,
+  untracked,
+  viewChild,
+} from '@angular/core';
+import {
+  ScrapButton,
+  ScrapEmptyState,
+  ScrapIcon,
+  ScrapIconButton,
+  ScrapKbd,
+  ScrapTheme,
+  ScrapTooltip,
+} from '@scrap-node/scrap-ui';
+import { FRAME } from '../core/api';
+import { Player } from '../core/player';
+import { Workspace } from '../core/workspace';
+import { drawOverview, drawTimeline, type TimelineColors } from './draw';
+
+const MAGNIFICATION = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 1 });
+const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
+
+/**
+ * La scène : la mini-carte et le zoom, la timeline des frames, et les deux
+ * écrans, l'original et le moshé, côte à côte. La timeline se dessine ici, en
+ * entier, à partir de l'état des frames : le zoom ne demande rien au serveur.
+ */
+@Component({
+  selector: 'dm-stage',
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [ScrapButton, ScrapEmptyState, ScrapIcon, ScrapIconButton, ScrapKbd, ScrapTooltip],
+  templateUrl: './stage.html',
+  styleUrl: './stage.scss',
+})
+export class Stage {
+  protected readonly ws = inject(Workspace);
+  protected readonly player = inject(Player);
+  private readonly theme = inject(ScrapTheme);
+
+  private readonly overviewCanvas = viewChild<ElementRef<HTMLCanvasElement>>('overviewCanvas');
+  private readonly timelineCanvas = viewChild<ElementRef<HTMLCanvasElement>>('timelineCanvas');
+
+  /** Avance à chaque redimensionnement : les canvas se redessinent à la nouvelle taille. */
+  private readonly size = signal(0);
+  /** L'aperçu moshé n'a pas pu être rendu (état périmé, sortie vide). */
+  protected readonly moshedFailed = signal(false);
+  private panning = false;
+
+  protected readonly magnification = computed(() =>
+    MAGNIFICATION.format(this.ws.view().magnification),
+  );
+  protected readonly editCount = computed(() => this.ws.state()?.script.count ?? 0);
+  protected readonly passCount = computed(() => this.ws.state()?.journal.count ?? 0);
+
+  /** Frame montrée : celle du clip pendant la lecture, sinon la frame courante. */
+  private readonly shownFrame = computed(() =>
+    this.player.playing()
+      ? (this.player.sourceFrame() ?? this.ws.currentFrame())
+      : this.ws.currentFrame(),
+  );
+
+  /** Tête de lecture sur la timeline, masquée quand elle sort de la vue zoomée. */
+  protected readonly head = computed(() => {
+    const n = this.ws.frameCount();
+    if (n === 0) return { left: 0, visible: false };
+    const v = this.ws.view().toView((this.shownFrame() + 0.5) / n);
+    return { left: v * 100, visible: v >= 0 && v <= 1 };
+  });
+
+  protected readonly overview = computed(() => {
+    const n = this.ws.frameCount();
+    const v = this.ws.view();
+    return {
+      windowLeft: v.start * 100,
+      windowWidth: v.span * 100,
+      head: n > 0 ? ((this.shownFrame() + 0.5) / n) * 100 : 0,
+    };
+  });
+
+  constructor() {
+    const host = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => this.size.update((n) => n + 1));
+    });
+    observer.observe(host);
+    inject(DestroyRef).onDestroy(() => observer.disconnect());
+
+    // L'aperçu moshé se rend côté serveur à la demande : la barre d'état le dit
+    effect(() => {
+      const url = this.ws.moshedUrl();
+      untracked(() => {
+        this.moshedFailed.set(false);
+        this.ws.previewBusy.set(!!url && !this.player.playing());
+      });
+    });
+
+    // Timeline et mini-carte suivent l'état, la frame courante, le zoom, le thème et la taille
+    afterRenderEffect(() => {
+      const state = this.ws.state();
+      const current = this.ws.currentFrame();
+      const view = this.ws.view();
+      this.theme.theme();
+      this.size();
+      const timeline = this.timelineCanvas()?.nativeElement;
+      const overview = this.overviewCanvas()?.nativeElement;
+      if (!state || !timeline || !overview) return;
+      untracked(() => {
+        const colors = this.colors();
+        drawTimeline(timeline, state.frames, current, view, colors);
+        drawOverview(overview, state.frames, colors);
+      });
+    });
+  }
+
+  private colors(): TimelineColors {
+    const t = this.theme;
+    return {
+      inter: t.rgba('--scrap-data-original', 0.55),
+      key: t.color('--scrap-data-altered'),
+      duplicated: t.color('--scrap-data-added'),
+      deleted: t.rgba('--scrap-data-removed', 0.9),
+      deletedStroke: t.rgba('--scrap-danger-text', 0.95),
+      bent: t.rgba('--scrap-info-text', 0.9),
+      current: t.color('--scrap-data-playhead'),
+    };
+  }
+
+  // ---------- timeline ----------
+
+  /** Un clic sur la timeline : la frame visée devient courante, et une I-frame bascule sa suppression. */
+  protected onTimelineClick(event: MouseEvent): void {
+    const el = event.currentTarget as HTMLElement;
+    const v = fractionIn(event, el);
+    const n = this.ws.frameCount();
+    if (v === null || n === 0) return;
+    const fraction = this.ws.view().toFile(v);
+    const index = Math.min(n - 1, Math.max(0, Math.round(fraction * n - 0.5)));
+    void this.ws.clickFrame(this.snapToKeyframe(fraction, index, el.clientWidth));
+  }
+
+  /**
+   * Sur une timeline dense (moins d'un pixel par frame), chaque tic est élargi à
+   * un pixel : le trait d'une I-frame déborde sur la P-frame qui la suit, et la
+   * seule fraction retombait sur cette P-frame une fois sur deux. Le clic se
+   * teste donc contre le trait tel qu'il est dessiné, à un demi-pixel près.
+   */
+  private snapToKeyframe(fraction: number, index: number, width: number): number {
+    const frames = this.ws.state()?.frames;
+    if (!frames || width <= 0 || frames[index] & FRAME.keyframe) return index;
+    const view = this.ws.view();
+    const n = frames.length;
+    const frameW = width / (view.span * n);
+    const clickX = view.toView(fraction) * width;
+    const slack = 0.5;
+    const reach = Math.ceil((1 + slack) / frameW) + 1;
+    let best = index;
+    let bestDist = Infinity;
+    for (let i = Math.max(0, index - reach); i <= Math.min(n - 1, index + reach); i++) {
+      if (!(frames[i] & FRAME.keyframe)) continue;
+      const x0 = view.toView(i / n) * width;
+      const x1 = x0 + Math.max(1, frameW);
+      const d = clickX < x0 ? x0 - clickX : clickX > x1 ? clickX - x1 : 0;
+      if (d <= slack && d < bestDist) {
+        best = i;
+        bestDist = d;
+      }
+    }
+    return best;
+  }
+
+  /** Molette : zoom autour du pointeur ; Maj ou geste horizontal : défilement. */
+  protected onWheel(event: WheelEvent): void {
+    const screen = event.currentTarget as HTMLElement;
+    const v = fractionIn(event, screen);
+    if (v === null) return;
+    event.preventDefault();
+    if (event.shiftKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)) {
+      const amount = (event.shiftKey ? event.deltaY : event.deltaX) || event.deltaY;
+      this.ws.panBy((amount / screen.clientWidth) * this.ws.view().span);
+      return;
+    }
+    this.ws.zoomAt(this.ws.view().toFile(v), Math.pow(1.0016, -event.deltaY));
+  }
+
+  /** Clic droit sur la scène : inverse les deux écrans. */
+  protected onContextMenu(event: MouseEvent): void {
+    event.preventDefault();
+    this.ws.swapped.update((s) => !s);
+  }
+
+  // ---------- mini-carte ----------
+
+  protected onOverviewDown(event: PointerEvent): void {
+    event.preventDefault();
+    this.panning = true;
+    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+    this.recentreFrom(event);
+  }
+
+  protected onOverviewMove(event: PointerEvent): void {
+    if (this.panning) this.recentreFrom(event);
+  }
+
+  protected onOverviewUp(): void {
+    this.panning = false;
+  }
+
+  private recentreFrom(event: PointerEvent): void {
+    const f = fractionIn(event, event.currentTarget as HTMLElement);
+    if (f !== null) this.ws.recentre(f);
+  }
+
+  // ---------- aperçus ----------
+
+  protected onMoshedSettled(failed: boolean): void {
+    this.ws.previewBusy.set(false);
+    this.moshedFailed.set(failed);
+  }
+}
+
+/**
+ * Position horizontale du pointeur, en fraction [0, 1] de la zone dessinée
+ * d'un élément : sa padding-box, pas sa border-box. Cet écart de deux pixels
+ * décalait chaque clic de plusieurs frames sur une timeline dense.
+ */
+function fractionIn(event: MouseEvent, el: HTMLElement): number | null {
+  const w = el.clientWidth;
+  if (w <= 0) return null;
+  const left = el.getBoundingClientRect().left + el.clientLeft;
+  return clamp01((event.clientX - left) / w);
+}
