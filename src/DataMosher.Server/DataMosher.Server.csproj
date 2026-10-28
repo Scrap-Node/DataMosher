@@ -1,0 +1,60 @@
+<Project Sdk="Microsoft.NET.Sdk.Razor">
+
+  <!-- Ce que les deux hôtes partagent : l'API de DataMosher et le front Angular
+       (src/DataMosher.Web), compilé dans le wwwroot de cette bibliothèque et
+       servi à la racine du site. -->
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <StaticWebAssetBasePath>/</StaticWebAssetBasePath>
+    <WebProjectDir>$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)/../DataMosher.Web'))</WebProjectDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\DataMosher.Core\DataMosher.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="DataMosher.Server.Tests" />
+  </ItemGroup>
+
+  <!-- Sources du front : le build ne relance ng build que si l'une d'elles a
+       bougé depuis la dernière sortie. -->
+  <ItemGroup>
+    <WebSources Include="$(WebProjectDir)/src/**/*" />
+    <WebSources Include="$(WebProjectDir)/angular.json;$(WebProjectDir)/package.json;$(WebProjectDir)/package-lock.json;$(WebProjectDir)/tsconfig*.json" />
+  </ItemGroup>
+
+  <!-- Front Angular : npm ci si les dépendances manquent, puis ng build vers
+       wwwroot. Node.js est donc nécessaire pour compiler l'application.
+       -p:SkipWebBuild=true saute l'étape, pour travailler sur l'API seule. -->
+  <Target Name="BuildWeb" BeforeTargets="AssignTargetPaths" Condition="'$(SkipWebBuild)' != 'true'"
+          Inputs="@(WebSources)" Outputs="wwwroot/index.html">
+    <Exec Command="npm ci --no-audit --no-fund" WorkingDirectory="$(WebProjectDir)"
+          Condition="!Exists('$(WebProjectDir)/node_modules')" />
+    <Exec Command="npx ng build" WorkingDirectory="$(WebProjectDir)" />
+    <Touch Files="wwwroot/index.html" />
+  </Target>
+
+  <!-- wwwroot n'est déclaré qu'une fois ng build passé, avec les noms présents sur
+       le disque : déclarés à l'évaluation, les fichiers d'un build précédent
+       resteraient listés après que ng build les a remplacés (leurs noms changent
+       avec leur contenu), et la définition des ressources statiques échouerait
+       sur un fichier disparu. Le Remove doit donc se faire ici, à l'évaluation :
+       dans une cible, un motif ne retire que des fichiers encore présents. -->
+  <ItemGroup>
+    <Content Remove="wwwroot/**" />
+  </ItemGroup>
+
+  <Target Name="IncludeWebOutput" AfterTargets="BuildWeb" BeforeTargets="AssignTargetPaths">
+    <ItemGroup>
+      <Content Include="wwwroot/**" />
+    </ItemGroup>
+  </Target>
+
+</Project>

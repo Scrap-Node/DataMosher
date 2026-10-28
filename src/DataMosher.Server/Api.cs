@@ -1,0 +1,346 @@
+using DataGlitchCore.Core;
+using DataMosher.Core;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Routing;
+
+namespace DataMosher.Server;
+
+/// <summary>
+/// L'API du front. Le montage, la destruction et tout ce qui passe par ffmpeg
+/// restent ici, en .NET ; le front ne reçoit que l'état de la timeline et des
+/// images à montrer.
+/// </summary>
+internal static class DataMosherApi
+{
+    private const long Mb = 1024L * 1024L;
+
+    /// <summary>
+    /// Taille maximale du fichier envoyé, fixe : le conteneur importé peut être
+    /// bien plus petit que l'AVI issu de la conversion, que le cap RAM borne.
+    /// </summary>
+    internal const int MaxUploadMb = 300;
+
+    internal const int DefaultGop = 12;
+
+    internal static readonly int DefaultMaxMb = (int)(FileBuffer.DefaultMaxBytes / Mb);
+    internal static readonly int MaxMbCeiling = (int)(FileBuffer.MaxSupportedBytes / Mb / 50 * 50);
+
+    public static void MapDataMosherApi(this IEndpointRouteBuilder app)
+    {
+        var api = app.MapGroup("/api");
+
+        api.MapGet("/limits", () => new LimitsDto(DefaultMaxMb, MaxMbCeiling, MaxUploadMb, DefaultGop));
+
+        api.MapPost("/videos", ImportAsync)
+            .WithMetadata(new RequestSizeLimitAttribute(MaxUploadMb * Mb + 1024 * 1024));
+
+        var video = api.MapGroup("/videos/{id}");
+        video.MapGet("", (string id, MoshSessionStore store, CancellationToken ct) =>
+            WithSessionAsync(id, store, ct, s => Task.FromResult(Results.Ok(State(s)))));
+        video.MapDelete("", (string id, MoshSessionStore store) => store.Remove(id) ? Results.NoContent() : Gone());
+
+        // aperçus
+        video.MapGet("/frames/{frame:int}/original.jpg", OriginalImageAsync);
+        video.MapGet("/frames/{frame:int}/moshed.jpg", MoshedImageAsync);
+
+        // montage
+        video.MapPost("/frames/{frame:int}/delete", (string id, int frame, MoshSessionStore store, CancellationToken ct) =>
+            EditAsync(id, store, ct, s => s.ToggleDelete(frame)));
+        video.MapPost("/frames/{frame:int}/duplicate", (string id, int frame, int? times, MoshSessionStore store, CancellationToken ct) =>
+            EditAsync(id, store, ct, s => s.Duplicate(frame, times ?? 8)));
+        video.MapPost("/frames/{frame:int}/clear", (string id, int frame, MoshSessionStore store, CancellationToken ct) =>
+            EditAsync(id, store, ct, s => s.Clear(frame)));
+        video.MapPost("/script/{step}", ScriptStepAsync);
+
+        // destruction d'octets
+        video.MapGet("/destruction/estimate", EstimateAsync);
+        video.MapPost("/destruction", DestroyAsync);
+        video.MapPost("/destruction/{step}", JournalStepAsync);
+
+        // lecture et export
+        video.MapPost("/playback", PlaybackAsync);
+        video.MapGet("/playback/{clip}/{kind}/{index:int}.jpg", PlaybackImage);
+        video.MapGet("/export", ExportAsync);
+    }
+
+    // ---------- import ----------
+
+    /// <summary>
+    /// Corps = le fichier vidéo ; il est converti en AVI MPEG-4 par ffmpeg, avec
+    /// le GOP demandé. Un AVI plus gros que le cap est refusé : coupé, il
+    /// perdrait son index de frames, rangé en fin de fichier.
+    /// </summary>
+    private static async Task<IResult> ImportAsync(
+        HttpRequest request, MoshSessionStore store, Ffmpeg ffmpeg, int? gop, int? maxMb, CancellationToken ct)
+    {
+        string name = Uri.UnescapeDataString(request.Headers["X-File-Name"].ToString());
+        if (string.IsNullOrWhiteSpace(name)) name = "sans-titre.avi";
+        int mb = Math.Clamp(maxMb ?? DefaultMaxMb, 1, MaxMbCeiling);
+        int gopSize = Math.Clamp(gop ?? DefaultGop, 2, 60);
+
+        FfmpegRunner runner;
+        try
+        {
+            runner = ffmpeg.Runner;
+        }
+        catch (FileNotFoundException ex)
+        {
+            return Refused($"Import impossible : {ex.Message}");
+        }
+
+        var (id, dir) = store.Reserve();
+        try
+        {
+            string rawPath = Path.Combine(dir, "upload" + Path.GetExtension(name));
+            await using (var file = File.Create(rawPath))
+                await request.Body.CopyToAsync(file, ct);
+
+            string aviPath = Path.Combine(dir, "source.avi");
+            await FfmpegImport.ImportAsync(runner, rawPath, aviPath, new ImportOptions { GopSize = gopSize }, ct);
+            File.Delete(rawPath);
+
+            long aviSize = new FileInfo(aviPath).Length;
+            if (aviSize > mb * Mb)
+            {
+                throw new InvalidOperationException(
+                    $"la vidéo convertie pèse {aviSize / (double)Mb:0} Mo, au-delà du cap RAM ({mb} Mo). " +
+                    "Relève le cap, ou importe un extrait plus court.");
+            }
+
+            var buffer = FileBuffer.Load(aviPath, mb * Mb);
+            var frames = AviIndex.Parse(buffer);
+            if (frames.Count == 0) throw new InvalidOperationException("aucune frame vidéo trouvée après import.");
+
+            double fps = AviIndex.ReadFrameRate(buffer);
+            var session = store.Add(new MoshSession(id, dir, name, buffer, frames, aviPath, mb, fps, runner));
+            return Results.Created($"/api/videos/{id}", State(session));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            MoshSessionStore.TryDelete(dir);
+            return Refused($"Import impossible : {ex.Message}");
+        }
+    }
+
+    // ---------- état ----------
+
+    private static MoshStateDto State(MoshSession s)
+    {
+        var plan = s.Script.EffectivePlan();
+        var flags = new int[s.Frames.Count];
+        var duplicates = new Dictionary<int, int>();
+        foreach (var f in s.Frames)
+        {
+            int v = f.IsKeyframe ? 1 : 0;
+            switch (plan.GetValueOrDefault(f.Number))
+            {
+                case DeleteFrame:
+                    v |= 2;
+                    break;
+                case DuplicateFrame d:
+                    v |= 4;
+                    duplicates[f.Number] = d.Times;
+                    break;
+            }
+            if (f.Number < s.Bent.Length && s.Bent[f.Number]) v |= 8;
+            flags[f.Number] = v;
+        }
+
+        return new MoshStateDto(
+            s.Id,
+            s.FileName,
+            s.Buffer.Truncated,
+            s.MaxMb,
+            s.Frames.Count,
+            s.Frames.Count(f => f.IsKeyframe),
+            s.Fps,
+            AviWriter.MapToOutputFrameNumbers(s.Frames, s.Script).Count,
+            flags,
+            duplicates,
+            s.CombinedHash(),
+            new HistoryDto(s.Script.Applied.Count, s.Script.CanUndo, s.Script.CanRedo),
+            new HistoryDto(s.Journal.History.Count, s.Journal.CanUndo, s.Journal.CanRedo));
+    }
+
+    // ---------- aperçus ----------
+
+    private static Task<IResult> OriginalImageAsync(string id, int frame, HttpResponse response, MoshSessionStore store, CancellationToken ct) =>
+        WithSessionAsync(id, store, ct, async s =>
+        {
+            if (frame < 0 || frame >= s.Frames.Count) return Results.NotFound();
+            string path = await s.OriginalImageAsync(frame, ct);
+            // l'AVI source ne change jamais pendant la vie de la vidéo
+            response.Headers.CacheControl = "private, max-age=31536000, immutable";
+            return Results.File(path, "image/jpeg");
+        });
+
+    /// <summary>
+    /// La frame dans le rendu moshé courant. <c>h</c> est le hash d'état que le
+    /// front a reçu : s'il ne correspond plus, l'image demandée n'existe plus et
+    /// le navigateur ne doit rien garder en cache sous cette adresse.
+    /// </summary>
+    private static Task<IResult> MoshedImageAsync(string id, int frame, string? h, HttpResponse response, MoshSessionStore store, CancellationToken ct) =>
+        WithSessionAsync(id, store, ct, async s =>
+        {
+            if (frame < 0 || frame >= s.Frames.Count) return Results.NotFound();
+            if (h is not null && h != s.CombinedHash())
+                return Results.Problem(detail: "L'état a changé depuis : recharge l'aperçu.", statusCode: StatusCodes.Status409Conflict);
+            string? path = await s.MoshedImageAsync(frame, ct);
+            if (path is null)
+                return Results.Problem(detail: "Rien à montrer : le montage a supprimé toutes les frames.", statusCode: StatusCodes.Status404NotFound);
+            response.Headers.CacheControl = h is null ? "no-store" : "private, max-age=31536000, immutable";
+            return Results.File(path, "image/jpeg");
+        });
+
+    // ---------- montage ----------
+
+    private static Task<IResult> EditAsync(string id, MoshSessionStore store, CancellationToken ct, Func<MoshSession, bool> edit) =>
+        WithSessionAsync(id, store, ct, s => Task.FromResult(Results.Ok(new ActionResult(edit(s), State(s)))));
+
+    private static Task<IResult> ScriptStepAsync(string id, string step, MoshSessionStore store, CancellationToken ct) =>
+        WithSessionAsync(id, store, ct, s =>
+        {
+            bool changed;
+            switch (step)
+            {
+                case "undo":
+                    changed = s.Script.CanUndo;
+                    s.Script.Undo();
+                    break;
+                case "redo":
+                    changed = s.Script.CanRedo;
+                    s.Script.Redo();
+                    break;
+                case "reset":
+                    changed = s.Script.CanUndo;
+                    s.Script.ResetAll();
+                    break;
+                default:
+                    return Task.FromResult(Results.NotFound());
+            }
+            return Task.FromResult(Results.Ok(new ActionResult(changed, State(s))));
+        });
+
+    // ---------- destruction d'octets ----------
+
+    private static Task<IResult> EstimateAsync(
+        string id, FrameScope scope, int frame, DestructionOperator op, int blockSize, MoshSessionStore store, CancellationToken ct) =>
+        WithSessionAsync(id, store, ct, s =>
+        {
+            var mask = s.Mask(scope, frame);
+            int block = MoshSession.EffectiveBlockSize(op, blockSize);
+            int blocks = mask.Regions.Sum(r => (r.Length + block - 1) / block);
+            return Task.FromResult(Results.Ok(new EstimateDto(mask.Regions.Count, mask.TotalBytes, blocks, block)));
+        });
+
+    private static Task<IResult> DestroyAsync(string id, DestructionRequest req, MoshSessionStore store, CancellationToken ct) =>
+        WithSessionAsync(id, store, ct, s =>
+        {
+            var options = new DestructionOptions
+            {
+                Operator = req.Operator,
+                Density = Math.Clamp(req.Density, 0, 1),
+                BlockSize = Math.Clamp(req.BlockSize, 1, 512),
+                Seed = req.Seed,
+                XorMask = (byte)Math.Clamp(req.XorMask, 0, 255),
+                FixedValue = (byte)Math.Clamp(req.FixedValue, 0, 255),
+                BitRotate = Math.Clamp(req.BitRotate, 1, 7),
+                MaxShiftBlocks = Math.Clamp(req.MaxShiftBlocks, 1, 64),
+            };
+            var batch = s.Destroy(req.Scope, req.Frame, options);
+            return Task.FromResult(Results.Ok(new ActionResult(batch is not null, State(s))));
+        });
+
+    private static Task<IResult> JournalStepAsync(string id, string step, MoshSessionStore store, CancellationToken ct) =>
+        WithSessionAsync(id, store, ct, s =>
+        {
+            bool changed;
+            switch (step)
+            {
+                case "undo":
+                    changed = s.Journal.Undo() is not null;
+                    break;
+                case "redo":
+                    changed = s.Journal.Redo() is not null;
+                    break;
+                case "reset":
+                    // remet aussi les octets à l'original : un historique vide
+                    // sur un buffer encore bendé mentirait
+                    changed = s.Journal.CanUndo;
+                    s.Journal.ResetAll();
+                    break;
+                default:
+                    return Task.FromResult(Results.NotFound());
+            }
+            s.RecomputeBent();
+            return Task.FromResult(Results.Ok(new ActionResult(changed, State(s))));
+        });
+
+    // ---------- lecture et export ----------
+
+    private static Task<IResult> PlaybackAsync(string id, int frame, MoshSessionStore store, CancellationToken ct) =>
+        WithSessionAsync(id, store, ct, async s =>
+        {
+            try
+            {
+                return Results.Ok(await s.PreparePlaybackAsync(Math.Clamp(frame, 0, s.Frames.Count - 1), ct));
+            }
+            catch (InvalidOperationException ex)
+            {
+                return Refused(ex.Message);
+            }
+        });
+
+    /// <summary>
+    /// Une image d'un clip préparé. Pas de verrou : les fichiers d'un clip ne
+    /// changent plus une fois extraits, leur nom porte l'état dont ils viennent.
+    /// </summary>
+    private static IResult PlaybackImage(string id, string clip, string kind, int index, HttpResponse response, MoshSessionStore store)
+    {
+        if (store.Get(id) is not { } s) return Gone();
+        if (index < 0 || kind is not ("orig" or "mosh") || !IsSafeSegment(clip)) return Results.NotFound();
+        string path = Path.Combine(s.PlaybackDirectory(clip, kind), $"{index}.jpg");
+        if (!File.Exists(path)) return Results.NotFound();
+        response.Headers.CacheControl = "private, max-age=31536000, immutable";
+        return Results.File(path, "image/jpeg");
+    }
+
+    private static Task<IResult> ExportAsync(string id, MoshSessionStore store, CancellationToken ct) =>
+        WithSessionAsync(id, store, ct, s => Task.FromResult(Results.File(s.Export(), "video/x-msvideo", s.ExportName)));
+
+    // ---------- outils ----------
+
+    /// <summary>Exécute une opération sur une vidéo, sous son verrou ; 404 si elle n'est plus chargée.</summary>
+    private static async Task<IResult> WithSessionAsync(
+        string id, MoshSessionStore store, CancellationToken ct, Func<MoshSession, Task<IResult>> action)
+    {
+        if (store.Get(id) is not { } s) return Gone();
+        await s.Gate.WaitAsync(ct);
+        try
+        {
+            return await action(s);
+        }
+        finally
+        {
+            s.Gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Alphanumérique, tiret et souligné, borné en longueur : ni « .. » ni
+    /// séparateur de chemin n'atteint jamais Path.Combine.
+    /// </summary>
+    private static bool IsSafeSegment(string s) =>
+        s.Length is > 0 and <= 128 && s.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
+
+    private static IResult Refused(string detail) =>
+        Results.Problem(detail: detail, statusCode: StatusCodes.Status400BadRequest, title: "Action refusée");
+
+    private static IResult Gone() =>
+        Results.Problem(
+            detail: "Cette vidéo n'est plus chargée : réimporte-la.",
+            statusCode: StatusCodes.Status404NotFound,
+            title: "Vidéo introuvable");
+}

@@ -30,10 +30,10 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- L'UI (Home.razor + assets) vit dans la bibliothèque partagée
-         DataMosher.Ui, consommée aussi par DataMosher.App : aucune
-         duplication entre la version web et la version native. -->
-    <ProjectReference Include="..\DataMosher.Ui\DataMosher.Ui.csproj" />
+    <!-- L'API et le front Angular vivent dans DataMosher.Server, servie
+         aussi par DataMosher.App : aucune duplication entre la version web
+         et la version native. -->
+    <ProjectReference Include="..\DataMosher.Server\DataMosher.Server.csproj" />
   </ItemGroup>
 
   <!-- Copie les binaires ffmpeg/ffprobe embarqués (voir tools/ffmpeg/ —

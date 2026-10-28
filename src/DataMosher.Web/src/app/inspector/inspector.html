@@ -1,0 +1,298 @@
+<div class="scroll">
+  <details scrap-disclosure summary="Fichier" [open]="true">
+    <scrap-dropzone
+      [label]="
+        ws.importing()
+          ? 'Import en cours…'
+          : ws.state()
+            ? 'Remplacer la vidéo'
+            : 'Dépose une vidéo, ou clique pour la choisir'
+      "
+      hint="AVI, MP4, MOV ou MKV."
+      accept="video/*,.avi,.mp4,.mov,.mkv"
+      [disabled]="ws.importing()"
+      (files)="onFiles($event)"
+      (rejected)="onRejected()"
+    />
+
+    @if (ws.error(); as error) {
+      <scrap-callout tone="danger" role="alert">{{ error }}</scrap-callout>
+    }
+
+    @if (ws.state(); as state) {
+      <dl scrap-props>
+        <div scrap-prop label="Frames">{{ state.frameCount }}</div>
+        <div scrap-prop label="I-frames">{{ state.keyframeCount }}</div>
+        <div scrap-prop label="Cadence">{{ fps() }}</div>
+      </dl>
+      @if (state.truncated) {
+        <scrap-callout tone="warning"
+          >Tronqué au cap RAM ({{ state.maxMb }}&nbsp;Mo).</scrap-callout
+        >
+      }
+    }
+
+    <scrap-slider label="GOP à l'import" showValue [min]="2" [max]="60" [(value)]="ws.gop" />
+    <p class="note">GOP court&nbsp;: plus d'I-frames, donc plus de matière à mosher.</p>
+
+    <scrap-slider
+      label="Cap RAM"
+      showValue
+      unit="Mo"
+      [min]="50"
+      [max]="ws.limits().maxMbCeiling"
+      [step]="50"
+      [(value)]="ws.maxMb"
+    />
+    <p class="note">
+      S'applique au prochain import. Coût mémoire réel&nbsp;: le double du cap (original et version
+      moshée), sur l'AVI issu de la conversion, pas sur le fichier importé. Au-delà du cap, l'import
+      est refusé&nbsp;: un AVI coupé perd son index de frames.
+    </p>
+  </details>
+
+  @if (ws.state()) {
+    <details scrap-disclosure summary="Sélection" [open]="true">
+      <div class="field">
+        <span class="field__label"
+          >Frame courante <small>{{ frameLabel() }}</small></span
+        >
+        <p class="note">{{ frameType() }}</p>
+      </div>
+
+      @if (ws.isKeyframe()) {
+        <button
+          scrap-button
+          [variant]="ws.isDeleted() ? 'secondary' : 'danger'"
+          [disabled]="ws.busy()"
+          (click)="ws.toggleDelete()"
+        >
+          @if (ws.isDeleted()) {
+            <scrap-icon name="restore" [size]="16" /> Restaurer cette I-frame
+          } @else {
+            <scrap-icon name="trash" [size]="16" /> Supprimer cette I-frame
+          }
+        </button>
+      } @else {
+        <scrap-slider
+          label="Duplication"
+          showValue
+          [min]="2"
+          [max]="40"
+          [format]="times"
+          [(value)]="ws.duplicateTimes"
+        />
+        <div class="row">
+          <button scrap-button variant="secondary" [disabled]="ws.busy()" (click)="ws.duplicate()">
+            <scrap-icon name="copy" [size]="16" /> Dupliquer cette P-frame
+          </button>
+          @if (ws.hasEdit()) {
+            <button scrap-button variant="ghost" [disabled]="ws.busy()" (click)="ws.clearEdit()">
+              <scrap-icon name="restore" [size]="16" /> Restaurer
+            </button>
+          }
+        </div>
+      }
+
+      <p class="note">
+        Clic sur la timeline&nbsp;: déplace la tête de lecture. Clic sur une I-frame (cuivre)&nbsp;:
+        bascule sa suppression. Molette pour zoomer, <kbd scrap-kbd>Maj</kbd> et molette pour
+        défiler.
+      </p>
+    </details>
+
+    <details scrap-disclosure summary="Destruction" [open]="true">
+      <scrap-select label="Portée" [(value)]="ws.scope">
+        @for (scope of scopes; track scope.value) {
+          <scrap-option [value]="scope.value">{{ scope.label }}</scrap-option>
+        }
+      </scrap-select>
+      <scrap-select label="Opérateur" [(value)]="ws.operator">
+        @for (op of operators; track op.value) {
+          <scrap-option [value]="op.value">{{ op.label }}</scrap-option>
+        }
+      </scrap-select>
+
+      <scrap-slider label="Densité" showValue unit="%" [(value)]="ws.densityPct" />
+      <scrap-slider
+        label="Taille de bloc"
+        showValue
+        unit="o"
+        [min]="1"
+        [max]="512"
+        [(value)]="ws.blockSize"
+      />
+
+      @switch (ws.operator()) {
+        @case ('Xor') {
+          <scrap-slider
+            label="Masque XOR"
+            showValue
+            [min]="1"
+            [max]="255"
+            [format]="hex"
+            [(value)]="ws.xorMask"
+          />
+        }
+        @case ('Fixed') {
+          <scrap-slider
+            label="Valeur fixe"
+            showValue
+            [min]="0"
+            [max]="255"
+            [format]="hex"
+            [(value)]="ws.fixedValue"
+          />
+        }
+        @case ('BitShift') {
+          <scrap-slider
+            label="Rotation de bits"
+            showValue
+            [min]="1"
+            [max]="7"
+            [(value)]="ws.bitRotate"
+          />
+        }
+        @case ('ShiftBlock') {
+          <scrap-slider
+            label="Décalage max (écho)"
+            showValue
+            unit="blocs"
+            [min]="1"
+            [max]="64"
+            [(value)]="ws.maxShiftBlocks"
+          />
+        }
+      }
+
+      <label scrapChoice>
+        <input
+          type="checkbox"
+          scrapSwitch
+          [checked]="ws.seedFixed()"
+          (change)="ws.seedFixed.set(checked($event))"
+        />
+        Seed fixe (reproductible)
+      </label>
+      @if (ws.seedFixed()) {
+        <scrap-number-field class="seed" label="Valeur du seed" [(value)]="ws.seedValue" />
+      }
+
+      <p class="note">
+        {{ ws.destructionReadout() }}
+        @if (effectiveBlock(); as block) {
+          Blocs de {{ block }}&nbsp;o au moins pour cet opérateur.
+        }
+      </p>
+
+      <button scrap-button [disabled]="!canDestroy() || ws.busy()" (click)="ws.destroy()">
+        <scrap-icon name="bolt" [size]="16" /> Détruire
+      </button>
+      @if (ws.state(); as state) {
+        <div class="row">
+          <button
+            scrap-button
+            variant="ghost"
+            size="s"
+            [disabled]="!state.journal.canUndo || ws.busy()"
+            (click)="ws.journalStep('undo')"
+          >
+            Annuler
+          </button>
+          <button
+            scrap-button
+            variant="ghost"
+            size="s"
+            [disabled]="!state.journal.canRedo || ws.busy()"
+            (click)="ws.journalStep('redo')"
+          >
+            Rétablir
+          </button>
+          <button
+            scrap-button
+            variant="ghost"
+            size="s"
+            [disabled]="!state.journal.canUndo || ws.busy()"
+            (click)="ws.journalStep('reset')"
+          >
+            Tout annuler
+          </button>
+        </div>
+      }
+    </details>
+
+    <details scrap-disclosure summary="Lecture" [open]="true">
+      <scrap-slider
+        label="Vitesse"
+        showValue
+        unit="%"
+        [min]="25"
+        [max]="200"
+        [step]="5"
+        [(value)]="player.speedPct"
+      />
+      <label scrapChoice>
+        <input
+          type="checkbox"
+          scrapSwitch
+          [checked]="player.loop()"
+          (change)="player.loop.set(checked($event))"
+        />
+        Boucle
+      </label>
+
+      @if (ws.playbackError(); as error) {
+        <scrap-callout tone="danger" role="alert">{{ error }}</scrap-callout>
+      }
+
+      <p class="note">{{ ws.playbackReadout() }}</p>
+      <button
+        scrap-button
+        [variant]="player.playing() ? 'primary' : 'secondary'"
+        [disabled]="ws.preparing()"
+        (click)="ws.playPause()"
+      >
+        <scrap-icon [name]="player.playing() ? 'pause' : 'play'" [size]="16" /> {{ playLabel() }}
+      </button>
+      <p class="note">
+        <kbd scrap-kbd>Espace</kbd> lecture ou pause, <kbd scrap-kbd>←</kbd> et
+        <kbd scrap-kbd>→</kbd> image par image.
+      </p>
+    </details>
+  }
+</div>
+
+@if (ws.state(); as state) {
+  <div class="actions">
+    <span class="actions__label">Montage</span>
+    <div class="row">
+      <button
+        scrap-button
+        variant="ghost"
+        size="s"
+        [disabled]="!state.script.canUndo || ws.busy()"
+        (click)="ws.scriptStep('undo')"
+      >
+        Annuler
+      </button>
+      <button
+        scrap-button
+        variant="ghost"
+        size="s"
+        [disabled]="!state.script.canRedo || ws.busy()"
+        (click)="ws.scriptStep('redo')"
+      >
+        Rétablir
+      </button>
+      <button
+        scrap-button
+        variant="ghost"
+        size="s"
+        [disabled]="!state.script.canUndo || ws.busy()"
+        (click)="ws.scriptStep('reset')"
+      >
+        Tout annuler
+      </button>
+    </div>
+  </div>
+}

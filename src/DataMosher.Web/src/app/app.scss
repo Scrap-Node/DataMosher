@@ -1,0 +1,61 @@
+:host {
+  display: block;
+  height: 100dvh;
+}
+
+scrap-shell {
+  --shell-aside: 340px;
+  height: 100%;
+}
+
+// Le seul signe qui change d'un outil à l'autre
+.mark {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--scrap-radius-m);
+  background: var(--scrap-copper);
+  color: var(--scrap-white);
+}
+
+.file {
+  display: flex;
+  align-items: baseline;
+  gap: var(--scrap-space-2);
+  min-width: 0;
+  padding-left: var(--scrap-space-3);
+  border-left: 1px solid var(--scrap-line);
+  color: var(--scrap-ink);
+  font-size: var(--scrap-fs-ui);
+  white-space: nowrap;
+  overflow: hidden;
+
+  span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  small {
+    color: var(--scrap-ink-muted);
+    font-size: var(--scrap-fs-s);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.spacer {
+  flex: 1;
+}
+
+// La scène gère son propre défilement : la zone de travail ne défile pas
+main {
+  overflow: hidden;
+}
+
+aside {
+  overflow: hidden;
+}
+
+[scrapStatusItem] {
+  font-variant-numeric: tabular-nums;
+}

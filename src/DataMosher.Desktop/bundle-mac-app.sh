@@ -24,11 +24,16 @@ APP_BUNDLE="$APP_NAME.app"
 TMP_APP=$(mktemp -d)/"$APP_BUNDLE"
 mkdir -p "$TMP_APP/Contents/MacOS" "$TMP_APP/Contents/Resources"
 
+# Le bundle d'une publication précédente est jeté AVANT le "find" : sinon
+# celui-ci le déplaçait dans Contents/MacOS/ du nouveau, et l'app s'emboîtait
+# dans elle-même à chaque republication (taille qui gonfle, codesign --deep
+# qui casse).
+rm -rf "${PUBLISH_DIR:?}/$APP_BUNDLE"
+
 find "$PUBLISH_DIR" -mindepth 1 -maxdepth 1 -exec mv {} "$TMP_APP/Contents/MacOS/" \;
 
 cp "$PLIST_SRC" "$TMP_APP/Contents/Info.plist"
 
-rm -rf "${PUBLISH_DIR:?}/$APP_BUNDLE"
 mv "$TMP_APP" "$PUBLISH_DIR/$APP_BUNDLE"
 
 # lève le quarantine flag laissé par des builds précédents ; sans intérêt

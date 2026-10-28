@@ -1,0 +1,217 @@
+// La scène : une timeline d'une frame par tic, puis l'original et le moshé
+// côte à côte, sur le même fond creusé que les écrans de tracé.
+
+:host {
+  display: flex;
+  height: 100%;
+  min-height: 0;
+  padding: var(--scrap-space-3);
+}
+
+.blank {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  border: 1px dashed var(--scrap-line-strong);
+  border-radius: var(--scrap-radius-l);
+}
+
+.viz {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--scrap-space-2);
+  min-width: 0;
+}
+
+// ---------- barre de vue : mini-carte et zoom ----------
+
+.viewbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--scrap-space-3);
+}
+
+.overview {
+  position: relative;
+  flex: 1 1 auto;
+  height: 32px;
+  min-width: 0;
+  border: 1px solid var(--scrap-line);
+  border-radius: var(--scrap-radius-m);
+  background: var(--scrap-sunken);
+  overflow: hidden;
+  cursor: grab;
+  touch-action: none;
+}
+
+.overview:active {
+  cursor: grabbing;
+}
+
+canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.ov-window,
+.ov-head {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  pointer-events: none;
+}
+
+// la fenêtre visible : le repère « vous êtes ici »
+.ov-window {
+  min-width: 2px;
+  background: color-mix(in srgb, var(--scrap-ink) 6%, transparent);
+  box-shadow: inset 0 0 0 1px var(--scrap-ink-faint);
+}
+
+.ov-head {
+  width: 2px;
+  background: var(--scrap-data-playhead);
+  opacity: 0.8;
+}
+
+.zoomctl {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+
+  .axis {
+    margin: 0 var(--scrap-space-2) 0 0;
+  }
+}
+
+// ---------- voies ----------
+
+.lane {
+  flex: 1 1 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--scrap-space-1);
+  min-width: 0;
+  min-height: 0;
+}
+
+.lane-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--scrap-space-2);
+  min-height: var(--scrap-control-s);
+  padding-left: 6px;
+}
+
+.tag {
+  color: var(--scrap-ink-muted);
+  font-size: var(--scrap-fs-s);
+  font-weight: var(--scrap-weight-strong);
+}
+
+.axis {
+  margin-left: auto;
+  color: var(--scrap-ink-faint);
+  font-size: var(--scrap-fs-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.screen {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 80px;
+  border: 1px solid var(--scrap-line);
+  border-radius: var(--scrap-radius-m);
+  background: var(--scrap-sunken);
+  overflow: hidden;
+}
+
+// Grain léger, au-dessus du tracé
+.screen::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--scrap-grain-url);
+  opacity: var(--scrap-grain-opacity);
+  mix-blend-mode: overlay;
+  pointer-events: none;
+}
+
+// La timeline garde une hauteur fixe ; les deux aperçus prennent le reste
+.timeline-lane {
+  flex: none;
+}
+
+.timeline {
+  flex: none;
+  height: 96px;
+  min-height: 0;
+  cursor: crosshair;
+}
+
+.playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--scrap-data-playhead);
+  pointer-events: none;
+}
+
+// Original et moshé côte à côte ; le clic droit inverse leur ordre
+.lanes {
+  flex: 1 1 auto;
+  display: flex;
+  gap: var(--scrap-space-2);
+  min-height: 0;
+}
+
+.lanes.swapped {
+  flex-direction: row-reverse;
+}
+
+.picture img {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.gone {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  margin: 0;
+  color: var(--scrap-ink-muted);
+  font-size: var(--scrap-fs-s);
+}
+
+// ---------- bandeau du bas ----------
+
+.foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--scrap-space-3);
+  min-height: var(--scrap-control-s);
+}
+
+.keys {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: var(--scrap-space-1) var(--scrap-space-2);
+  color: var(--scrap-ink-muted);
+  font-size: var(--scrap-fs-s);
+}
