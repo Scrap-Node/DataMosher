@@ -2,7 +2,7 @@
 
 Datamoshing vidéo : parcourir un film, sélectionner des I-frames, les
 supprimer, dupliquer des P-frames, voir le résultat — même philosophie que
-[DataBender](https://github.com/comeChaslerie/DataBender) (databending audio),
+[DataBender](https://github.com/Scrap-Node/DataBender) (databending audio),
 appliquée à la vidéo.
 
 **État actuel : fonctionnel de bout en bout.** Import (avec transcodage
