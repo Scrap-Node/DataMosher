@@ -1,0 +1,54 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# Every commit on main keeps its own result, so a red main points at the commit
+# that broke it; superseded pushes on a PR are not worth the minutes.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: src/DataMosher.Web
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      # The tests build their AVI fixtures with the ffmpeg found on the PATH;
+      # the embedded LGPL build from tools/ffmpeg is only for packaged apps.
+      - name: Installer ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 9.0.x
+
+      # Node is also needed by the .NET step: building DataMosher.Server runs
+      # `ng build` (BuildWeb target) to embed the front in its wwwroot.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: src/DataMosher.Web/package-lock.json
+
+      - run: npm ci --no-audit --no-fund
+
+      - name: Tests du front
+        run: npm test -- --watch=false
+
+      - name: Build et tests .NET
+        working-directory: .
+        run: dotnet test -c Release
