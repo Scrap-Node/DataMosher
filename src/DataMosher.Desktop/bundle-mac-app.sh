@@ -18,10 +18,16 @@ APP_NAME=${3:-DataMosher}   # nom du bundle, sans ".app"
 PUBLISH_DIR=${PUBLISH_DIR%/}
 APP_BUNDLE="$APP_NAME.app"
 
-# Le bundle est construit à part, puis déplacé en bloc à la fin : le
-# construire directement dans PUBLISH_DIR ferait que "find" y verrait le
-# .app fraîchement créé et tenterait de le déplacer dans lui-même.
-TMP_APP=$(mktemp -d)/"$APP_BUNDLE"
+# Le bundle est construit dans un dossier de travail, puis déplacé en bloc à
+# la fin. Ce dossier vit DANS PUBLISH_DIR, donc sur le même volume, et "find"
+# l'ignore. Il ne vit plus dans $TMPDIR : depuis un dossier synchronisé par
+# iCloud (~/Documents), macOS refuse de déplacer un dossier vers /var/folders
+# (« Resource deadlock avoided »). Les fichiers passaient, pas wwwroot/ ni
+# ffmpeg-bin/ : l'app s'ouvrait sur une fenêtre vide, sans ffmpeg.
+WORK_DIR=$(mktemp -d "$PUBLISH_DIR/.bundle.XXXXXX")
+WORK_NAME=$(basename "$WORK_DIR")
+trap 'rm -rf "$WORK_DIR"' EXIT
+TMP_APP="$WORK_DIR/$APP_BUNDLE"
 mkdir -p "$TMP_APP/Contents/MacOS" "$TMP_APP/Contents/Resources"
 
 # Le bundle d'une publication précédente est jeté AVANT le "find" : sinon
@@ -30,7 +36,11 @@ mkdir -p "$TMP_APP/Contents/MacOS" "$TMP_APP/Contents/Resources"
 # qui casse).
 rm -rf "${PUBLISH_DIR:?}/$APP_BUNDLE"
 
-find "$PUBLISH_DIR" -mindepth 1 -maxdepth 1 -exec mv {} "$TMP_APP/Contents/MacOS/" \;
+# Déplacé par lots ("{} +") : si un "mv" échoue, "find" échoue aussi, et
+# "set -e" arrête la publication. Avec "\;", l'échec passait inaperçu et la
+# publication annonçait une app incomplète.
+find "$PUBLISH_DIR" -mindepth 1 -maxdepth 1 ! -name "$WORK_NAME" \
+  -exec sh -c 'mv "$@" "$0"' "$TMP_APP/Contents/MacOS/" {} +
 
 cp "$PLIST_SRC" "$TMP_APP/Contents/Info.plist"
 
