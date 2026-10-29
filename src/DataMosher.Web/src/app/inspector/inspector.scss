@@ -1,21 +1,8 @@
-// L'inspecteur défile ; les actions de montage restent en bas, toujours à portée.
+// Le panneau prend la hauteur de la colonne : ses réglages défilent, son pied
+// (les actions de montage) reste en bas, toujours à portée.
 :host {
-  display: flex;
-  flex-direction: column;
+  display: block;
   height: 100%;
-  min-height: 0;
-}
-
-.scroll {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-  padding: 0 var(--scrap-space-4) var(--scrap-space-4);
-}
-
-// Le premier accordéon n'a pas de filet au-dessus : la barre du haut en tient lieu
-.scroll > details:first-child {
-  border-top: 0;
 }
 
 // Aide sous un réglage
@@ -48,15 +35,6 @@
   max-width: 10rem;
 }
 
-.actions {
-  flex: none;
-  display: grid;
-  gap: var(--scrap-space-2);
-  padding: var(--scrap-space-3) var(--scrap-space-4);
-  border-top: 1px solid var(--scrap-line);
-  background: var(--scrap-surface);
-}
-
 // Une rangée de boutons qui se partagent la largeur
 .row {
   display: flex;
@@ -68,7 +46,9 @@
   }
 }
 
-.actions__label {
+// « Montage », à gauche du pied ; les boutons se rangent à droite
+.foot-label {
+  margin-right: auto;
   color: var(--scrap-ink-muted);
   font-size: var(--scrap-fs-s);
 }

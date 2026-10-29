@@ -2,6 +2,11 @@ import { ChangeDetectionStrategy, Component, computed, inject } from '@angular/c
 import {
   ScrapButton,
   ScrapIcon,
+  ScrapKbd,
+  ScrapMenu,
+  ScrapMenuItem,
+  ScrapMenuSeparator,
+  ScrapMenuTrigger,
   ScrapShell,
   ScrapShellAside,
   ScrapShellBrand,
@@ -12,15 +17,16 @@ import {
   ScrapStatusSpacer,
   ScrapStatusbar,
   ScrapThemeToggle,
+  ScrapToasts,
 } from '@scrapnode/scrap-ui';
-import { formatCount } from './core/format';
 import { Workspace } from './core/workspace';
 import { Inspector } from './inspector/inspector';
 import { Stage } from './stage/stage';
 
 /**
- * La coquille de DataMosher : la marque et la vidéo en haut, la scène au
- * centre, l'inspecteur à droite, la barre d'état en bas.
+ * La coquille de DataMosher, dans la direction « Studio » de la lib : la marque
+ * et les menus en haut, avec Exporter en cuivre, la scène au centre,
+ * l'inspecteur à droite, la barre d'état en bas, et les toasts par-dessus.
  */
 @Component({
   selector: 'dm-root',
@@ -29,6 +35,11 @@ import { Stage } from './stage/stage';
     Inspector,
     ScrapButton,
     ScrapIcon,
+    ScrapKbd,
+    ScrapMenu,
+    ScrapMenuItem,
+    ScrapMenuSeparator,
+    ScrapMenuTrigger,
     ScrapShell,
     ScrapShellAside,
     ScrapShellBrand,
@@ -39,6 +50,7 @@ import { Stage } from './stage/stage';
     ScrapStatusSpacer,
     ScrapStatusbar,
     ScrapThemeToggle,
+    ScrapToasts,
     Stage,
   ],
   templateUrl: './app.html',
@@ -48,30 +60,37 @@ import { Stage } from './stage/stage';
 export class App {
   protected readonly ws = inject(Workspace);
 
-  protected readonly summary = computed(() => {
-    const s = this.ws.state();
-    return s ? `${formatCount(s.frameCount)} frames, ${formatCount(s.keyframeCount)} I-frames` : '';
-  });
   protected readonly status = computed(() =>
     this.ws.importing()
       ? 'Import en cours…'
-      : this.ws.previewBusy()
-        ? "Rendu de l'aperçu…"
-        : this.ws.status(),
+      : this.ws.preparing()
+        ? 'Préparation de la lecture…'
+        : this.ws.previewBusy()
+          ? "Rendu de l'aperçu…"
+          : this.ws.status(),
   );
 
   constructor() {
     void this.ws.init();
   }
 
+  /** Fichier › Ouvrir une vidéo : le même import que la zone de dépôt. */
+  protected onPick(event: Event): void {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    // vidé, pour qu'un second choix du même fichier redéclenche l'import
+    input.value = '';
+    if (file) void this.ws.import(file);
+  }
+
   /** Espace : lecture ou pause. ← et → : image par image. */
   protected onKeydown(event: KeyboardEvent): void {
     if (!this.ws.state()) return;
     const t = event.target as HTMLElement | null;
-    // ni une saisie, ni une liste, ni l'entête d'un accordéon, ni un bouton qui a le focus
+    // ni une saisie, ni une liste, ni un menu, ni l'entête d'un accordéon
     if (
       t?.isContentEditable ||
-      t?.closest('textarea, select, summary, [role="listbox"], [role="option"]')
+      t?.closest('textarea, select, summary, [role="listbox"], [role="option"], [role="menu"]')
     )
       return;
     const typing = t instanceof HTMLInputElement && t.type !== 'checkbox';

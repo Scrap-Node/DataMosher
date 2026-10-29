@@ -19,28 +19,10 @@ scrap-shell {
   color: var(--scrap-white);
 }
 
-.file {
+// Fichier, Édition, Affichage : des menus discrets, comme dans la maquette
+.menus {
   display: flex;
-  align-items: baseline;
-  gap: var(--scrap-space-2);
-  min-width: 0;
-  padding-left: var(--scrap-space-3);
-  border-left: 1px solid var(--scrap-line);
-  color: var(--scrap-ink);
-  font-size: var(--scrap-fs-ui);
-  white-space: nowrap;
-  overflow: hidden;
-
-  span {
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  small {
-    color: var(--scrap-ink-muted);
-    font-size: var(--scrap-fs-s);
-    font-variant-numeric: tabular-nums;
-  }
+  gap: 2px;
 }
 
 .spacer {
@@ -58,4 +40,10 @@ aside {
 
 [scrapStatusItem] {
   font-variant-numeric: tabular-nums;
+}
+
+.keys {
+  display: flex;
+  align-items: center;
+  gap: var(--scrap-space-1);
 }

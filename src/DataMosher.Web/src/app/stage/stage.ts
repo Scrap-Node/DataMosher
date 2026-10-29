@@ -13,14 +13,19 @@ import {
 } from '@angular/core';
 import {
   ScrapButton,
+  ScrapDocTab,
   ScrapEmptyState,
   ScrapIcon,
   ScrapIconButton,
-  ScrapKbd,
+  ScrapOption,
+  ScrapRuler,
+  ScrapSelect,
   ScrapTheme,
   ScrapTooltip,
+  ScrapTransport,
 } from '@scrapnode/scrap-ui';
 import { FRAME } from '../core/api';
+import { formatCount } from '../core/format';
 import { Player } from '../core/player';
 import { Workspace } from '../core/workspace';
 import { drawOverview, drawTimeline, type TimelineColors } from './draw';
@@ -29,14 +34,26 @@ const MAGNIFICATION = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 1 
 const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
 
 /**
- * La scène : la mini-carte et le zoom, la timeline des frames, et les deux
- * écrans, l'original et le moshé, côte à côte. La timeline se dessine ici, en
- * entier, à partir de l'état des frames : le zoom ne demande rien au serveur.
+ * La scène : l'onglet de la vidéo, puis un cadre d'un seul tenant — mini-carte,
+ * règle, timeline des frames, et les deux écrans, l'original et le moshé, côte
+ * à côte — et le transport dessous. La timeline se dessine ici, en entier, à
+ * partir de l'état des frames : le zoom ne demande rien au serveur.
  */
 @Component({
   selector: 'dm-stage',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [ScrapButton, ScrapEmptyState, ScrapIcon, ScrapIconButton, ScrapKbd, ScrapTooltip],
+  imports: [
+    ScrapButton,
+    ScrapDocTab,
+    ScrapEmptyState,
+    ScrapIcon,
+    ScrapIconButton,
+    ScrapOption,
+    ScrapRuler,
+    ScrapSelect,
+    ScrapTooltip,
+    ScrapTransport,
+  ],
   templateUrl: './stage.html',
   styleUrl: './stage.scss',
 })
@@ -48,6 +65,9 @@ export class Stage {
   private readonly overviewCanvas = viewChild<ElementRef<HTMLCanvasElement>>('overviewCanvas');
   private readonly timelineCanvas = viewChild<ElementRef<HTMLCanvasElement>>('timelineCanvas');
 
+  /** Vitesses de lecture proposées, en pour cent de la cadence de la vidéo. */
+  protected readonly speeds = [25, 50, 75, 100, 150, 200];
+
   /** Avance à chaque redimensionnement : les canvas se redessinent à la nouvelle taille. */
   private readonly size = signal(0);
   /** L'aperçu moshé n'a pas pu être rendu (état périmé, sortie vide). */
@@ -57,8 +77,6 @@ export class Stage {
   protected readonly magnification = computed(() =>
     MAGNIFICATION.format(this.ws.view().magnification),
   );
-  protected readonly editCount = computed(() => this.ws.state()?.script.count ?? 0);
-  protected readonly passCount = computed(() => this.ws.state()?.journal.count ?? 0);
 
   /** Frame montrée : celle du clip pendant la lecture, sinon la frame courante. */
   private readonly shownFrame = computed(() =>
@@ -66,6 +84,19 @@ export class Stage {
       ? (this.player.sourceFrame() ?? this.ws.currentFrame())
       : this.ws.currentFrame(),
   );
+
+  // ---------- transport et règle : des frames aux secondes ----------
+
+  protected readonly duration = computed(() => this.ws.frameCount() / this.ws.fps());
+  protected readonly time = computed(() => this.shownFrame() / this.ws.fps());
+  protected readonly frameNumber = computed(() => formatCount(this.shownFrame()));
+  protected readonly lastFrame = computed(() => formatCount(Math.max(0, this.ws.frameCount() - 1)));
+  /** La fenêtre visible de la timeline, en secondes : la règle la gradue. */
+  protected readonly ruler = computed(() => {
+    const v = this.ws.view();
+    const d = this.duration();
+    return { start: v.start * d, end: v.end * d };
+  });
 
   /** Tête de lecture sur la timeline, masquée quand elle sort de la vue zoomée. */
   protected readonly head = computed(() => {
@@ -196,6 +227,28 @@ export class Stage {
   protected onContextMenu(event: MouseEvent): void {
     event.preventDefault();
     this.ws.swapped.update((s) => !s);
+  }
+
+  // ---------- transport ----------
+
+  /**
+   * Le transport demande un état ; on ne bascule que s'il diffère du réel. Il
+   * n'affiche « Pause » que quand la lecture a vraiment démarré : une
+   * préparation qui échoue le laisse sur « Lire ».
+   */
+  protected onPlayingChange(want: boolean): void {
+    if (want !== this.player.playing()) void this.ws.playPause();
+  }
+
+  /** « Retour au début », en secondes : la frame correspondante devient courante, et visible. */
+  protected onSeek(seconds: number): void {
+    const n = this.ws.frameCount();
+    if (n === 0) return;
+    const frame = Math.min(n - 1, Math.max(0, Math.round(seconds * this.ws.fps())));
+    this.ws.selectFrame(frame);
+    const v = this.ws.view();
+    const at = (frame + 0.5) / n;
+    if (at < v.start || at > v.end) this.ws.recentre(at);
   }
 
   // ---------- mini-carte ----------

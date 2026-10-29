@@ -5,21 +5,81 @@
   </div>
 
   <header scrapShellHead class="head">
-    @if (ws.state(); as state) {
-      <div class="file">
-        <span>{{ state.fileName }}</span>
-        <small>{{ summary() }}</small>
-      </div>
-    }
+    <nav class="menus" aria-label="Menus de l'application">
+      <button scrap-button variant="ghost" size="s" [scrapMenuTrigger]="fileMenu">Fichier</button>
+      <scrap-menu #fileMenu label="Fichier">
+        <button scrap-menu-item [disabled]="ws.importing()" (click)="picker.click()">
+          Ouvrir une vidéo…
+        </button>
+        <button scrap-menu-item [disabled]="!ws.state()" (click)="ws.exportFile()">
+          Exporter l'AVI moshé
+        </button>
+      </scrap-menu>
+
+      <button scrap-button variant="ghost" size="s" [scrapMenuTrigger]="editMenu">Édition</button>
+      <scrap-menu #editMenu label="Édition">
+        <button
+          scrap-menu-item
+          [disabled]="!ws.state()?.script.canUndo || ws.busy()"
+          (click)="ws.scriptStep('undo')"
+        >
+          Annuler l'édition de montage
+        </button>
+        <button
+          scrap-menu-item
+          [disabled]="!ws.state()?.script.canRedo || ws.busy()"
+          (click)="ws.scriptStep('redo')"
+        >
+          Rétablir l'édition de montage
+        </button>
+        <scrap-menu-separator />
+        <button
+          scrap-menu-item
+          [disabled]="!ws.state()?.journal.canUndo || ws.busy()"
+          (click)="ws.journalStep('undo')"
+        >
+          Annuler la passe de destruction
+        </button>
+        <button
+          scrap-menu-item
+          [disabled]="!ws.state()?.journal.canRedo || ws.busy()"
+          (click)="ws.journalStep('redo')"
+        >
+          Rétablir la passe de destruction
+        </button>
+      </scrap-menu>
+
+      <button scrap-button variant="ghost" size="s" [scrapMenuTrigger]="viewMenu">Affichage</button>
+      <scrap-menu #viewMenu label="Affichage">
+        <button scrap-menu-item [disabled]="!ws.state()" (click)="ws.zoomIn()">Zoomer</button>
+        <button scrap-menu-item [disabled]="!ws.state() || ws.view().isFull" (click)="ws.zoomOut()">
+          Dézoomer
+        </button>
+        <button scrap-menu-item [disabled]="!ws.state() || ws.view().isFull" (click)="ws.zoomAll()">
+          Voir toute la timeline
+        </button>
+        <scrap-menu-separator />
+        <button
+          scrap-menu-item
+          [checked]="ws.swapped()"
+          [disabled]="!ws.state()"
+          (click)="ws.swapped.set(!ws.swapped())"
+        >
+          Inverser les écrans
+        </button>
+      </scrap-menu>
+    </nav>
+    <input
+      #picker
+      type="file"
+      hidden
+      accept="video/*,.avi,.mp4,.mov,.mkv"
+      (change)="onPick($event)"
+    />
+
     <span class="spacer"></span>
     <scrap-theme-toggle />
-    <button
-      scrap-button
-      variant="secondary"
-      size="s"
-      [disabled]="!ws.state()"
-      (click)="ws.exportFile()"
-    >
+    <button scrap-button [disabled]="!ws.state()" (click)="ws.exportFile()">
       <scrap-icon name="download" [size]="16" /> Exporter
     </button>
   </header>
@@ -36,8 +96,14 @@
     <span scrapStatusItem role="status">{{ status() }}</span>
     <span scrapStatusSpacer></span>
     @if (ws.state(); as state) {
+      <span scrapStatusItem class="keys">
+        <kbd scrap-kbd>Espace</kbd> lecture <kbd scrap-kbd>Clic droit</kbd> inverser les écrans
+      </span>
+      <span scrapStatusItem>{{ ws.playbackReadout() }}</span>
       <span scrapStatusItem>{{ state.script.count }} édition(s) de montage</span>
       <span scrapStatusItem>{{ state.journal.count }} passe(s) de destruction</span>
     }
   </scrap-statusbar>
 </scrap-shell>
+
+<scrap-toasts />
