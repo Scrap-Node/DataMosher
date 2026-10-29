@@ -20,6 +20,9 @@
     <RuntimeIdentifiers>osx-arm64;osx-x64;win-x64;win-arm64</RuntimeIdentifiers>
     <UseAppHost>true</UseAppHost>
     <AssemblyName>DataMosher</AssemblyName>
+    <!-- Icône Windows du .exe : Explorateur, menu Démarrer, raccourcis.
+         Le SDK l'intègre aussi depuis un build macOS. -->
+    <ApplicationIcon>AppIcon.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>
@@ -34,6 +37,13 @@
          aussi par DataMosher.App : aucune duplication entre la version web
          et la version native. -->
     <ProjectReference Include="..\DataMosher.Server\DataMosher.Server.csproj" />
+  </ItemGroup>
+
+  <!-- La même icône, à côté de l'exécutable : Program.cs la pose sur la
+       fenêtre (barre de titre, barre des tâches). Pas dans le .app macOS,
+       qui a AppIcon.icns. -->
+  <ItemGroup Condition="!$(RuntimeIdentifier.StartsWith('osx'))">
+    <None Update="AppIcon.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
   <!-- Copie les binaires ffmpeg/ffprobe embarqués (voir tools/ffmpeg/ —
