@@ -7,16 +7,15 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <link rel="icon" type="image/png" href="favicon.png" />
     <script>
-      // Thème posé avant le premier rendu, sinon la page s'affiche en clair
-      // puis bascule. Même règle que ScrapTheme : le choix mémorisé, sinon
-      // celui du système.
+      // Thème posé avant le premier rendu, sinon la page s'affiche d'abord
+      // dans celui du système, puis bascule. Même règle qu'app.config.ts : le
+      // choix mémorisé, sinon le clair, quel que soit le réglage du système.
       (function () {
+        var t = 'light';
         try {
-          var t = localStorage.getItem('scrap-theme');
-          if (t !== 'dark' && t !== 'light')
-            t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-          document.documentElement.setAttribute('data-scrap-theme', t);
+          if (localStorage.getItem('scrap-theme') === 'dark') t = 'dark';
         } catch (e) {}
+        document.documentElement.setAttribute('data-scrap-theme', t);
       })();
     </script>
   </head>
