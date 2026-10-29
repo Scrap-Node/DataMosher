@@ -1,4 +1,5 @@
 import { Injectable, computed, effect, inject, signal, untracked } from '@angular/core';
+import { ScrapToast } from '@scrapnode/scrap-ui';
 import {
   ApiError,
   DataMosherApi,
@@ -16,6 +17,8 @@ import { ViewWindow } from './view-window';
 
 /** Au-delà, la lecture se limite à une fenêtre autour de la tête de lecture (voir le serveur). */
 const MAX_PLAYBACK_FRAMES = 1200;
+/** Une erreur reste plus longtemps qu'une confirmation : on a le temps de la lire. */
+const ERROR_TOAST_MS = 8000;
 
 /**
  * L'état de l'écran et ce qui le fait bouger : la vidéo importée, la frame
@@ -27,6 +30,9 @@ const MAX_PLAYBACK_FRAMES = 1200;
 export class Workspace {
   private readonly api = inject(DataMosherApi);
   private readonly player = inject(Player);
+  private readonly toast = inject(ScrapToast);
+  /** Le toast de la dernière passe, le seul dont « Annuler » vise encore la bonne passe. */
+  private passToast: number | null = null;
 
   // ---------- import ----------
   readonly limits = signal<Limits>({
@@ -70,7 +76,6 @@ export class Workspace {
 
   // ---------- lecture ----------
   readonly preparing = signal(false);
-  readonly playbackError = signal<string | null>(null);
 
   // ---------- dérivés ----------
   readonly frameCount = computed(() => this.state()?.frameCount ?? 0);
@@ -83,6 +88,16 @@ export class Workspace {
       : 0,
   );
   readonly hasEdit = computed(() => this.isDeleted() || this.duplicatedTimes() > 0);
+  /** Cadence de la vidéo, pour passer des frames aux secondes ; 25 si le conteneur n'en dit rien. */
+  readonly fps = computed(() => {
+    const fps = this.state()?.fps ?? 0;
+    return fps > 0 ? fps : 25;
+  });
+  /** La vidéo diffère de l'original : une édition de montage ou une passe de destruction. */
+  readonly modified = computed(() => {
+    const s = this.state();
+    return !!s && s.script.count + s.journal.count > 0;
+  });
 
   /** Fenêtre minimale : une frame. */
   readonly minSpan = computed(() =>
@@ -129,9 +144,9 @@ export class Workspace {
     if (!s) return '';
     const windowed =
       s.outputFrames > MAX_PLAYBACK_FRAMES
-        ? `, fenêtrée sur ${formatCount(MAX_PLAYBACK_FRAMES)} frames autour de la tête de lecture`
+        ? `, lecture fenêtrée sur ${formatCount(MAX_PLAYBACK_FRAMES)} autour de la tête`
         : '';
-    return `${formatCount(s.outputFrames)} frame(s) de sortie à ${formatFps(s.fps)}${windowed}.`;
+    return `${formatCount(s.outputFrames)} frame(s) de sortie à ${formatFps(s.fps)}${windowed}`;
   });
 
   constructor() {
@@ -183,6 +198,7 @@ export class Workspace {
     try {
       const state = await this.api.import(file, this.gop(), this.maxMb());
       if (previous) void this.api.remove(previous.id);
+      this.closePassToast();
       this.player.reset();
       this.state.set(state);
       this.currentFrame.set(0);
@@ -242,45 +258,61 @@ export class Workspace {
 
   // ---------- montage ----------
 
-  toggleDelete(): Promise<void> {
-    return this.act((id) => this.api.toggleDelete(id, this.currentFrame()));
+  async toggleDelete(): Promise<void> {
+    await this.act((id) => this.api.toggleDelete(id, this.currentFrame()));
   }
 
-  duplicate(): Promise<void> {
-    return this.act((id) => this.api.duplicate(id, this.currentFrame(), this.duplicateTimes()));
+  async duplicate(): Promise<void> {
+    await this.act((id) => this.api.duplicate(id, this.currentFrame(), this.duplicateTimes()));
   }
 
-  clearEdit(): Promise<void> {
-    return this.act((id) => this.api.clear(id, this.currentFrame()));
+  async clearEdit(): Promise<void> {
+    await this.act((id) => this.api.clear(id, this.currentFrame()));
   }
 
-  scriptStep(step: 'undo' | 'redo' | 'reset'): Promise<void> {
-    return this.act((id) => this.api.scriptStep(id, step));
+  async scriptStep(step: 'undo' | 'redo' | 'reset'): Promise<void> {
+    await this.act((id) => this.api.scriptStep(id, step));
   }
 
   // ---------- destruction ----------
 
-  destroy(): Promise<void> {
-    return this.act(
-      (id) =>
-        this.api.destroy(id, {
-          scope: this.scope(),
-          frame: this.currentFrame(),
-          operator: this.operator(),
-          density: this.densityPct() / 100,
-          blockSize: this.blockSize(),
-          xorMask: this.xorMask(),
-          fixedValue: this.fixedValue(),
-          bitRotate: this.bitRotate(),
-          maxShiftBlocks: this.maxShiftBlocks(),
-          seed: this.seedFixed() ? this.seedValue() : null,
-        }),
-      'Aucun bloc touché : augmente la densité ou élargis la portée.',
+  /** Une passe de destruction ; le toast qui l'annonce propose de l'annuler. */
+  async destroy(): Promise<void> {
+    const result = await this.act((id) =>
+      this.api.destroy(id, {
+        scope: this.scope(),
+        frame: this.currentFrame(),
+        operator: this.operator(),
+        density: this.densityPct() / 100,
+        blockSize: this.blockSize(),
+        xorMask: this.xorMask(),
+        fixedValue: this.fixedValue(),
+        bitRotate: this.bitRotate(),
+        maxShiftBlocks: this.maxShiftBlocks(),
+        seed: this.seedFixed() ? this.seedValue() : null,
+      }),
     );
+    if (!result) return;
+    if (!result.changed) {
+      this.toast.show('Aucun bloc touché : augmente la densité ou élargis la portée.', 'warning');
+      return;
+    }
+    const pass = result.state.journal.count;
+    this.closePassToast();
+    this.passToast = this.toast.show(`Passe ${formatCount(pass)} appliquée`, 'success', {
+      action: {
+        label: 'Annuler',
+        // seulement si elle est encore la dernière : sinon on annulerait une autre passe
+        run: () => {
+          if (this.state()?.journal.count === pass) void this.journalStep('undo');
+        },
+      },
+    });
   }
 
-  journalStep(step: 'undo' | 'redo' | 'reset'): Promise<void> {
-    return this.act((id) => this.api.journalStep(id, step));
+  async journalStep(step: 'undo' | 'redo' | 'reset'): Promise<void> {
+    this.closePassToast();
+    await this.act((id) => this.api.journalStep(id, step));
   }
 
   // ---------- lecture ----------
@@ -293,7 +325,6 @@ export class Workspace {
       this.player.pause();
       return;
     }
-    this.playbackError.set(null);
     this.preparing.set(true);
     try {
       const clip = await this.api.playback(s.id, this.currentFrame());
@@ -301,7 +332,7 @@ export class Workspace {
       const from = clip.mapped.indexOf(this.currentFrame());
       this.player.start(clip, from < 0 ? 0 : from);
     } catch (e) {
-      this.playbackError.set(message(e));
+      this.fail(`Lecture impossible : ${message(e)}`);
     } finally {
       this.preparing.set(false);
     }
@@ -326,32 +357,44 @@ export class Workspace {
       link.click();
       link.remove();
       URL.revokeObjectURL(url);
-      this.status.set(`Exporté : ${name}`);
+      this.toast.show(`Exporté : ${name}`, 'success');
     } catch (e) {
-      this.error.set(message(e));
+      this.fail(`Export impossible : ${message(e)}`);
     }
   }
 
   // ---------- interne ----------
 
-  /** Une action sur la vidéo : l'état revient à jour, et un clip préparé devient périmé. */
-  private async act(
-    call: (id: string) => Promise<ActionResult>,
-    unchanged?: string,
-  ): Promise<void> {
+  /**
+   * Une action sur la vidéo : l'état revient à jour, et un clip préparé devient
+   * périmé. Renvoie le résultat, ou null si l'action n'a pas eu lieu.
+   */
+  private async act(call: (id: string) => Promise<ActionResult>): Promise<ActionResult | null> {
     const s = this.state();
-    if (!s || this.busy()) return;
+    if (!s || this.busy()) return null;
     this.busy.set(true);
     try {
       const result = await call(s.id);
       if (result.state.hash !== s.hash) this.player.reset();
       this.state.set(result.state);
-      this.status.set(result.changed || !unchanged ? 'Prêt.' : unchanged);
+      this.status.set('Prêt.');
+      return result;
     } catch (e) {
-      this.error.set(message(e));
+      this.fail(message(e));
+      return null;
     } finally {
       this.busy.set(false);
     }
+  }
+
+  /** Une action a échoué : un toast le dit, le temps de le lire. */
+  private fail(text: string): void {
+    this.toast.show(text, 'danger', ERROR_TOAST_MS);
+  }
+
+  private closePassToast(): void {
+    if (this.passToast !== null) this.toast.close(this.passToast);
+    this.passToast = null;
   }
 
   private async refreshEstimate(

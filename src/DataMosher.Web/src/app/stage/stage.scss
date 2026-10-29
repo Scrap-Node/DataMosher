@@ -1,13 +1,17 @@
-// La scène : une timeline d'une frame par tic, puis l'original et le moshé
-// côte à côte, sur le même fond creusé que les écrans de tracé.
+// La scène : l'onglet de la vidéo, un cadre d'un seul tenant — mini-carte,
+// règle, timeline d'une frame par tic, original et moshé côte à côte — et le
+// transport dessous. Mêmes proportions que la scène de DataBender.
 
 :host {
+  --label-w: 72px;
   display: flex;
+  flex-direction: column;
   height: 100%;
   min-height: 0;
-  padding: var(--scrap-space-3);
+  padding: var(--scrap-space-2) var(--scrap-space-3) var(--scrap-space-3);
 }
 
+// Aucune vidéo : un cadre en pointillé, et ce qu'il faut faire
 .blank {
   flex: 1;
   display: grid;
@@ -16,38 +20,56 @@
   border-radius: var(--scrap-radius-l);
 }
 
-.viz {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  gap: var(--scrap-space-2);
-  min-width: 0;
-}
-
-// ---------- barre de vue : mini-carte et zoom ----------
-
-.viewbar {
+scrap-doc-tab {
   flex: none;
-  display: flex;
-  align-items: center;
-  gap: var(--scrap-space-3);
+  align-self: flex-start;
 }
 
-.overview {
+// ---------- le cadre ----------
+
+// Les étiquettes à gauche, le reste à droite : mini-carte, règle et timeline
+// partagent la même colonne, donc la même échelle horizontale.
+.frame {
   position: relative;
   flex: 1 1 auto;
-  height: 32px;
-  min-width: 0;
+  display: grid;
+  grid-template-columns: var(--label-w) minmax(0, 1fr);
+  grid-template-rows: 32px auto 96px minmax(120px, 1fr);
+  min-height: 0;
   border: 1px solid var(--scrap-line);
-  border-radius: var(--scrap-radius-m);
+  border-radius: 0 var(--scrap-radius-m) 0 0;
   background: var(--scrap-sunken);
   overflow: hidden;
-  cursor: grab;
-  touch-action: none;
 }
 
-.overview:active {
-  cursor: grabbing;
+// Grain léger sur toute la surface de travail ; il ne bloque aucun clic
+.frame::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--scrap-grain-url);
+  opacity: var(--scrap-grain-opacity);
+  mix-blend-mode: overlay;
+  pointer-events: none;
+}
+
+.label {
+  display: flex;
+  align-items: center;
+  padding: 0 var(--scrap-space-2);
+  border-right: 1px solid var(--scrap-line);
+  background: var(--scrap-surface);
+  color: var(--scrap-ink-faint);
+  font-size: var(--scrap-fs-xs);
+  font-weight: var(--scrap-weight-strong);
+}
+
+// Un filet entre deux rangées, la première exceptée
+.label:not(:first-child),
+scrap-ruler,
+.timeline,
+.pictures {
+  border-top: 1px solid var(--scrap-line);
 }
 
 canvas {
@@ -56,6 +78,19 @@ canvas {
   display: block;
   width: 100%;
   height: 100%;
+}
+
+// ---------- mini-carte ----------
+
+.overview {
+  position: relative;
+  min-width: 0;
+  cursor: grab;
+  touch-action: none;
+}
+
+.overview:active {
+  cursor: grabbing;
 }
 
 .ov-window,
@@ -79,80 +114,15 @@ canvas {
   opacity: 0.8;
 }
 
-.zoomctl {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 2px;
+// ---------- timeline ----------
 
-  .axis {
-    margin: 0 var(--scrap-space-2) 0 0;
-  }
-}
-
-// ---------- voies ----------
-
-.lane {
-  flex: 1 1 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--scrap-space-1);
+.screen {
+  position: relative;
   min-width: 0;
   min-height: 0;
 }
 
-.lane-head {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: var(--scrap-space-2);
-  min-height: var(--scrap-control-s);
-  padding-left: 6px;
-}
-
-.tag {
-  color: var(--scrap-ink-muted);
-  font-size: var(--scrap-fs-s);
-  font-weight: var(--scrap-weight-strong);
-}
-
-.axis {
-  margin-left: auto;
-  color: var(--scrap-ink-faint);
-  font-size: var(--scrap-fs-xs);
-  font-variant-numeric: tabular-nums;
-}
-
-.screen {
-  position: relative;
-  flex: 1 1 auto;
-  min-height: 80px;
-  border: 1px solid var(--scrap-line);
-  border-radius: var(--scrap-radius-m);
-  background: var(--scrap-sunken);
-  overflow: hidden;
-}
-
-// Grain léger, au-dessus du tracé
-.screen::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background: var(--scrap-grain-url);
-  opacity: var(--scrap-grain-opacity);
-  mix-blend-mode: overlay;
-  pointer-events: none;
-}
-
-// La timeline garde une hauteur fixe ; les deux aperçus prennent le reste
-.timeline-lane {
-  flex: none;
-}
-
 .timeline {
-  flex: none;
-  height: 96px;
-  min-height: 0;
   cursor: crosshair;
 }
 
@@ -166,16 +136,24 @@ canvas {
   pointer-events: none;
 }
 
-// Original et moshé côte à côte ; le clic droit inverse leur ordre
-.lanes {
-  flex: 1 1 auto;
+// ---------- images ----------
+
+// Original et moshé côte à côte, séparés d'un filet ; le clic droit inverse leur ordre
+.pictures {
   display: flex;
-  gap: var(--scrap-space-2);
+  gap: 1px;
+  min-width: 0;
   min-height: 0;
+  background: var(--scrap-line);
 }
 
-.lanes.swapped {
+.pictures.swapped {
   flex-direction: row-reverse;
+}
+
+.picture {
+  flex: 1 1 0;
+  background: var(--scrap-sunken);
 }
 
 .picture img {
@@ -185,6 +163,19 @@ canvas {
   width: 100%;
   height: 100%;
   object-fit: contain;
+}
+
+.caption {
+  position: absolute;
+  top: var(--scrap-space-1);
+  left: var(--scrap-space-1);
+  padding: 0 var(--scrap-space-1);
+  border-radius: var(--scrap-radius-s);
+  background: color-mix(in srgb, var(--scrap-surface) 80%, transparent);
+  color: var(--scrap-ink-muted);
+  font-size: var(--scrap-fs-xs);
+  font-weight: var(--scrap-weight-strong);
+  pointer-events: none;
 }
 
 .gone {
@@ -197,21 +188,45 @@ canvas {
   font-size: var(--scrap-fs-s);
 }
 
-// ---------- bandeau du bas ----------
+// ---------- transport ----------
 
-.foot {
+scrap-transport {
   flex: none;
-  display: flex;
-  align-items: center;
-  gap: var(--scrap-space-3);
-  min-height: var(--scrap-control-s);
+  padding: 6px var(--scrap-space-2);
+  border: 1px solid var(--scrap-line);
+  border-top: 0;
+  border-radius: 0 0 var(--scrap-radius-m) var(--scrap-radius-m);
+  background: var(--scrap-surface);
 }
 
-.keys {
-  margin-left: auto;
+// Le numéro de frame à la place du VU-mètre de la maquette : en chiffres
+// tabulaires, il ne tremble pas pendant la lecture
+.frameno {
+  margin-right: var(--scrap-space-2);
+  color: var(--scrap-ink);
+  font-size: var(--scrap-fs-s);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+
+  small {
+    color: var(--scrap-ink-faint);
+    font-size: var(--scrap-fs-xs);
+  }
+}
+
+.speed {
+  width: 6.5rem;
+}
+
+.zoomctl {
   display: flex;
   align-items: center;
-  gap: var(--scrap-space-1) var(--scrap-space-2);
-  color: var(--scrap-ink-muted);
-  font-size: var(--scrap-fs-s);
+  gap: 2px;
+}
+
+.axis {
+  margin-right: var(--scrap-space-2);
+  color: var(--scrap-ink-faint);
+  font-size: var(--scrap-fs-xs);
+  font-variant-numeric: tabular-nums;
 }

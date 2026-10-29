@@ -1,4 +1,4 @@
-<div class="scroll">
+<scrap-panel title="Réglages">
   <details scrap-disclosure summary="Fichier" [open]="true">
     <scrap-dropzone
       [label]="
@@ -220,79 +220,35 @@
         </div>
       }
     </details>
-
-    <details scrap-disclosure summary="Lecture" [open]="true">
-      <scrap-slider
-        label="Vitesse"
-        showValue
-        unit="%"
-        [min]="25"
-        [max]="200"
-        [step]="5"
-        [(value)]="player.speedPct"
-      />
-      <label scrapChoice>
-        <input
-          type="checkbox"
-          scrapSwitch
-          [checked]="player.loop()"
-          (change)="player.loop.set(checked($event))"
-        />
-        Boucle
-      </label>
-
-      @if (ws.playbackError(); as error) {
-        <scrap-callout tone="danger" role="alert">{{ error }}</scrap-callout>
-      }
-
-      <p class="note">{{ ws.playbackReadout() }}</p>
-      <button
-        scrap-button
-        [variant]="player.playing() ? 'primary' : 'secondary'"
-        [disabled]="ws.preparing()"
-        (click)="ws.playPause()"
-      >
-        <scrap-icon [name]="player.playing() ? 'pause' : 'play'" [size]="16" /> {{ playLabel() }}
-      </button>
-      <p class="note">
-        <kbd scrap-kbd>Espace</kbd> lecture ou pause, <kbd scrap-kbd>←</kbd> et
-        <kbd scrap-kbd>→</kbd> image par image.
-      </p>
-    </details>
   }
-</div>
 
-@if (ws.state(); as state) {
-  <div class="actions">
-    <span class="actions__label">Montage</span>
-    <div class="row">
+  @if (ws.state(); as state) {
+    <div footer>
+      <span class="foot-label">Montage</span>
       <button
-        scrap-button
-        variant="ghost"
-        size="s"
+        scrap-icon-button
+        label="Annuler l'édition de montage"
         [disabled]="!state.script.canUndo || ws.busy()"
         (click)="ws.scriptStep('undo')"
       >
-        Annuler
+        <scrap-icon name="undo" />
       </button>
       <button
-        scrap-button
-        variant="ghost"
-        size="s"
+        scrap-icon-button
+        label="Rétablir l'édition de montage"
         [disabled]="!state.script.canRedo || ws.busy()"
         (click)="ws.scriptStep('redo')"
       >
-        Rétablir
+        <scrap-icon name="redo" />
       </button>
       <button
-        scrap-button
-        variant="ghost"
-        size="s"
+        scrap-icon-button
+        label="Annuler tout le montage"
         [disabled]="!state.script.canUndo || ws.busy()"
         (click)="ws.scriptStep('reset')"
       >
-        Tout annuler
+        <scrap-icon name="restore" />
       </button>
     </div>
-  </div>
-}
+  }
+</scrap-panel>

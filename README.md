@@ -29,7 +29,7 @@ l'import via ffmpeg embarqué.
 |---|---|
 | `DataMosher.Core` | `Riff.Walk` récursif, `AviIndex.Parse` (index de frames typées I/P), `AviRegions` (masque de destruction multi-régions), `MoshScript` (suppression/duplication) + `AviWriter`, `FfmpegRunner`/import/vignettes/cache, `FfmpegFrames` (extraction JPEG par lot pour la lecture). |
 | `DataMosher.Server` | L'API (`/api`) et le service du front, partagés par les deux hôtes ; compile `DataMosher.Web` dans son `wwwroot`. Chaque vidéo importée a sa session : AVI source, montage, journal de destruction, aperçus et clips de lecture dans un dossier temporaire. |
-| `DataMosher.Web` | Le front, en Angular, sur [`@scrapnode/scrap-ui`](https://github.com/Scrap-Node/ScrapUI) : timeline de frames, sélection, aperçu avant/après, lecture, modules Destruction et Lecture. |
+| `DataMosher.Web` | Le front, en Angular, sur [`@scrapnode/scrap-ui`](https://github.com/Scrap-Node/ScrapUI) : timeline de frames, sélection, aperçu avant/après, transport de lecture, module Destruction. |
 | `DataMosher.App` | Hôte web, ouvert dans un navigateur. |
 | `DataMosher.Desktop` | Hôte natif Mac/Windows (Photino.NET + Kestrel in-process, sans navigateur) : le même serveur. |
 | `DataMosher.Core.Tests`, `DataMosher.Server.Tests` | Tests du moteur et de l'API (ffmpeg requis sur le PATH). |
@@ -60,6 +60,26 @@ montrer ; il dessine la timeline et gère son zoom seul.
 
 Pour une I-frame supprimée, l'aperçu moshé montre la première frame survivante qui
 suit : c'est elle qui joue à cette place, et elle qui porte la bavure.
+
+### L'interface
+
+L'écran suit la direction « Studio » de la lib (inspirée d'Adobe Spectrum 2), comme
+celui de DataBender :
+
+- en haut, les menus Fichier, Édition et Affichage, et Exporter, le bouton cuivre ;
+- l'onglet de la vidéo ouverte, avec une pastille cuivre dès qu'elle diffère de
+  l'original ;
+- dessous, **un seul cadre** : mini-carte, règle en secondes, timeline d'une frame
+  par tic, puis l'original et le moshé côte à côte (clic droit pour les inverser),
+  avec leurs étiquettes dans une colonne à gauche ;
+- le transport, collé sous le cadre : retour au début, lecture, boucle, minutage,
+  numéro de frame, vitesse et zoom ;
+- à droite, l'inspecteur dans un panneau « Réglages » : Fichier, Sélection et
+  Destruction, avec les actions du montage dans le pied, toujours à portée.
+
+Une passe de destruction s'annonce par un toast qui propose de l'annuler ; l'export
+terminé et les erreurs passent aussi par des toasts. Le clic sur la timeline déplace
+la tête de lecture, et sur une I-frame bascule sa suppression.
 
 ### Sous-module DataGlitchCore
 

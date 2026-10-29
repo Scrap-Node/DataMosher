@@ -6,9 +6,11 @@ import {
   ScrapDisclosure,
   ScrapDropzone,
   ScrapIcon,
+  ScrapIconButton,
   ScrapKbd,
   ScrapNumberField,
   ScrapOption,
+  ScrapPanel,
   ScrapProp,
   ScrapProps,
   ScrapSelect,
@@ -17,13 +19,13 @@ import {
 } from '@scrapnode/scrap-ui';
 import type { Operator, Scope } from '../core/api';
 import { formatCount, formatFps, formatHex } from '../core/format';
-import { Player } from '../core/player';
 import { Workspace } from '../core/workspace';
 
 /**
- * L'inspecteur : le fichier, la sélection, la destruction et la lecture, puis
- * les actions de montage. Tous les réglages vivent dans l'espace de travail ;
- * ce composant ne fait que les présenter.
+ * L'inspecteur, dans un panneau « Réglages » : le fichier, la sélection et la
+ * destruction, puis les actions de montage dans le pied, toujours à portée. La
+ * lecture vit dans le transport, sous la scène. Tous les réglages vivent dans
+ * l'espace de travail ; ce composant ne fait que les présenter.
  */
 @Component({
   selector: 'dm-inspector',
@@ -35,9 +37,11 @@ import { Workspace } from '../core/workspace';
     ScrapDisclosure,
     ScrapDropzone,
     ScrapIcon,
+    ScrapIconButton,
     ScrapKbd,
     ScrapNumberField,
     ScrapOption,
+    ScrapPanel,
     ScrapProp,
     ScrapProps,
     ScrapSelect,
@@ -49,7 +53,6 @@ import { Workspace } from '../core/workspace';
 })
 export class Inspector {
   protected readonly ws = inject(Workspace);
-  protected readonly player = inject(Player);
 
   protected readonly scopes: { value: Scope; label: string }[] = [
     { value: 'All', label: 'Toutes les frames' },
@@ -88,9 +91,6 @@ export class Inspector {
     return e && e.effectiveBlockSize !== this.ws.blockSize() ? e.effectiveBlockSize : null;
   });
   protected readonly canDestroy = computed(() => (this.ws.estimate()?.regions ?? 0) > 0);
-  protected readonly playLabel = computed(() =>
-    this.ws.preparing() ? 'Préparation…' : this.player.playing() ? 'Pause' : 'Lire',
-  );
 
   protected onFiles(files: File[]): void {
     if (files[0]) void this.ws.import(files[0]);
