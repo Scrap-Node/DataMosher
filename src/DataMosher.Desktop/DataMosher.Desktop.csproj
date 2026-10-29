@@ -66,7 +66,7 @@
          macOS tue silencieusement (SIGKILL) l'exécution directe d'un script
          fraîchement créé — passer par l'interpréteur, lui déjà "de confiance",
          contourne ce blocage. -->
-    <Exec Command="sh &quot;$(MSBuildProjectDirectory)/bundle-mac-app.sh&quot; &quot;$(PublishDir)&quot; &quot;$(MSBuildProjectDirectory)/Info.plist&quot; &quot;$(AssemblyName)&quot;" />
+    <Exec Command="sh &quot;$(MSBuildProjectDirectory)/bundle-mac-app.sh&quot; &quot;$(PublishDir)&quot; &quot;$(MSBuildProjectDirectory)/Info.plist&quot; &quot;$(AssemblyName)&quot; &quot;$(MSBuildProjectDirectory)/AppIcon.icns&quot;" />
   </Target>
 
 </Project>
