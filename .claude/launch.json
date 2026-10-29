@@ -4,7 +4,7 @@
     {
       "name": "datamosher-app",
       "runtimeExecutable": "dotnet",
-      "runtimeArgs": ["run", "--project", "src/DataMosher.App", "--launch-profile", "http"],
+      "runtimeArgs": ["run", "--project", "src/DataMosher.WebHost", "--launch-profile", "http"],
       "port": 5065
     }
   ]
