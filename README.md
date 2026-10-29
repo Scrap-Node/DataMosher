@@ -30,7 +30,7 @@ l'import via ffmpeg embarqué.
 | `DataMosher.Core` | `Riff.Walk` récursif, `AviIndex.Parse` (index de frames typées I/P), `AviRegions` (masque de destruction multi-régions), `MoshScript` (suppression/duplication) + `AviWriter`, `FfmpegRunner`/import/vignettes/cache, `FfmpegFrames` (extraction JPEG par lot pour la lecture). |
 | `DataMosher.Server` | L'API (`/api`) et le service du front, partagés par les deux hôtes ; compile `DataMosher.Web` dans son `wwwroot`. Chaque vidéo importée a sa session : AVI source, montage, journal de destruction, aperçus et clips de lecture dans un dossier temporaire. |
 | `DataMosher.Web` | Le front, en Angular, sur [`@scrapnode/scrap-ui`](https://github.com/Scrap-Node/ScrapUI) : timeline de frames, sélection, aperçu avant/après, transport de lecture, module Destruction. |
-| `DataMosher.App` | Hôte web, ouvert dans un navigateur. |
+| `DataMosher.WebHost` | Hôte web, ouvert dans un navigateur. |
 | `DataMosher.Desktop` | Hôte natif Mac/Windows (Photino.NET + Kestrel in-process, sans navigateur) : le même serveur. |
 | `DataMosher.Core.Tests`, `DataMosher.Server.Tests` | Tests du moteur et de l'API (ffmpeg requis sur le PATH). |
 
@@ -100,13 +100,13 @@ présents sur le PATH.
 
 ```bash
 # web, sur http://localhost:5065
-dotnet run --project src/DataMosher.App --launch-profile http
+dotnet run --project src/DataMosher.WebHost --launch-profile http
 
 # natif (macOS/Windows)
 dotnet run --project src/DataMosher.Desktop
 
 # le front avec rechargement à chaud : l'API tourne à côté, ng serve lui renvoie /api
-dotnet run --project src/DataMosher.App --launch-profile http -p:SkipWebBuild=true
+dotnet run --project src/DataMosher.WebHost --launch-profile http -p:SkipWebBuild=true
 cd src/DataMosher.Web && npm start   # http://localhost:4200
 ```
 

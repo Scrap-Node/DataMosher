@@ -7,9 +7,9 @@ using Microsoft.Extensions.DependencyInjection;
 namespace DataMosher.Server;
 
 /// <summary>
-/// Ce que les deux hôtes partagent, l'application web (DataMosher.App) comme la
-/// fenêtre native (DataMosher.Desktop) : l'API sous <c>/api</c> et le front
-/// Angular à la racine.
+/// Ce que les deux hôtes partagent, l'application web (DataMosher.WebHost)
+/// comme la fenêtre native (DataMosher.Desktop) : l'API sous <c>/api</c> et le
+/// front Angular à la racine.
 /// </summary>
 public static class DataMosherServer
 {

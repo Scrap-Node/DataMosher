@@ -7,7 +7,7 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{827E0CD3-B72
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DataMosher.Core", "src\DataMosher.Core\DataMosher.Core.csproj", "{74765E4A-DAE7-4840-88A5-4D27F182DFBF}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DataMosher.App", "src\DataMosher.App\DataMosher.App.csproj", "{17B6EB1E-7EA3-4B9D-9C90-9891FD802BFF}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DataMosher.WebHost", "src\DataMosher.WebHost\DataMosher.WebHost.csproj", "{17B6EB1E-7EA3-4B9D-9C90-9891FD802BFF}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DataMosher.Desktop", "src\DataMosher.Desktop\DataMosher.Desktop.csproj", "{E0310417-6CDC-4C5B-9662-C27C16930184}"
 EndProject
