@@ -8,7 +8,8 @@ scrap-shell {
   height: 100%;
 }
 
-// Le seul signe qui change d'un outil à l'autre
+// La marque : le logo Scrap Node en blanc, sur la tuile cuivre qui le garde
+// lisible dans les deux thèmes
 .mark {
   display: grid;
   place-items: center;
@@ -16,7 +17,11 @@ scrap-shell {
   height: 28px;
   border-radius: var(--scrap-radius-m);
   background: var(--scrap-copper);
-  color: var(--scrap-white);
+
+  img {
+    width: 22px;
+    height: auto;
+  }
 }
 
 // Fichier, Édition, Affichage : des menus discrets, comme dans la maquette

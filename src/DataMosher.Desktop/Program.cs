@@ -67,6 +67,14 @@ internal static class Program
             .SetResizable(true)
             .Load(url);
 
+        // Windows : l'icône de la fenêtre, reprise par la barre de titre et la
+        // barre des tâches. Sur macOS, le Dock prend celle du bundle
+        // (AppIcon.icns). Photino lève une exception si le fichier manque :
+        // une icône absente ne doit pas empêcher l'app de s'ouvrir.
+        var icon = Path.Combine(AppContext.BaseDirectory, "AppIcon.ico");
+        if (OperatingSystem.IsWindows() && File.Exists(icon))
+            window.SetIconFile(icon);
+
         // Bloque jusqu'à la fermeture de la fenêtre par l'utilisateur, puis on
         // arrête proprement Kestrel avant de quitter le process.
         window.WaitForClose();
