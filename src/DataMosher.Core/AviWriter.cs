@@ -5,7 +5,7 @@ using DataGlitchCore.Core;
 namespace DataMosher.Core;
 
 /// <summary>
-/// Reconstruit un AVI complet en appliquant un <see cref="MoshScript"/> au
+/// Reconstruit un AVI complet en appliquant un <see cref="SequenceScript"/> au
 /// buffer source. Stratégie délibérément conservatrice : tout ce qui n'est
 /// pas explicitement compris (JUNK, INFO, vprp, en-têtes de flux...) est
 /// recopié OCTET POUR OCTET depuis l'original, à sa place d'origine — seuls
@@ -22,7 +22,7 @@ namespace DataMosher.Core;
 /// </summary>
 public static class AviWriter
 {
-    public static byte[] Render(FileBuffer source, MoshScript script)
+    public static byte[] Render(FileBuffer source, SequenceScript script)
     {
         var data = source.Current;
         var chunks = Riff.Walk(data, 0, data.Length);
@@ -59,7 +59,9 @@ public static class AviWriter
         // l'appelant, potentiellement obsolète si le buffer a changé depuis.
         var frames = AviIndex.Parse(source);
 
-        var outputs = BuildOutputSequence(frames, script.EffectivePlan());
+        // Une entrée par chunk de sortie : les frames collées y figurent à leur
+        // place, celles qui sont supprimées n'y figurent pas.
+        var outputs = MoshSequence.Expand(frames, script).Slots.Select(s => frames[s.Source]).ToList();
         if (outputs.Count == 0)
             throw new InvalidOperationException("Le script supprime toutes les frames : rien à rendre.");
 
@@ -91,75 +93,6 @@ public static class AviWriter
         PatchUInt32(result, videoStrh.DataStart + 32, (uint)outputs.Count); // strh.dwLength
         PatchUInt32(result, 4, (uint)(result.Length - 8));                 // taille RIFF globale
 
-        return result;
-    }
-
-    /// <summary>Numéros de frame D'ORIGINE, dans l'ORDRE DE SORTIE — une
-    /// entrée par chunk qui apparaîtra réellement dans le rendu (les frames
-    /// supprimées n'y figurent pas, les frames dupliquées y figurent
-    /// plusieurs fois). Sert à faire correspondre une position dans le
-    /// fichier moshé à la frame d'origine qu'elle représente (aperçu à la
-    /// tête de lecture côté UI) sans reconstruire tout le fichier pour le
-    /// savoir.</summary>
-    public static IReadOnlyList<int> MapToOutputFrameNumbers(IReadOnlyList<VideoFrame> frames, MoshScript script) =>
-        Fold(frames, script.EffectivePlan(), f => f.Number);
-
-    /// <summary>
-    /// Indice, dans la séquence de SORTIE, de la frame qui joue à la position
-    /// de <paramref name="frameNumber"/> une fois le script appliqué.
-    ///
-    /// Le cas qui compte est celui d'une frame SUPPRIMÉE : supprimer décale
-    /// tout ce qui suit vers la gauche, ça ne fige pas la frame précédente.
-    /// Ce qui joue alors à cette position est la première frame SURVIVANTE
-    /// qui suit — précisément celle que le décodeur reconstruit sur une
-    /// référence devenue fausse, donc **celle qui porte la bavure**. Renvoyer
-    /// la frame d'avant (l'implémentation initiale) montrait une image
-    /// rigoureusement identique à l'originale : le datamoshing semblait ne
-    /// pas s'appliquer alors que le rendu était correct depuis le début.
-    ///
-    /// <paramref name="mapped"/> est croissant par construction
-    /// (<see cref="MapToOutputFrameNumbers"/> déroule les frames dans
-    /// l'ordre), donc le premier indice dont la source est ≥
-    /// <paramref name="frameNumber"/> couvre d'un seul coup les deux cas :
-    /// frame conservée (sa propre première occurrence) et frame supprimée
-    /// (celle qui prend sa place).
-    /// </summary>
-    /// <returns>-1 si la sortie est vide ; sinon un indice valide, borné au
-    /// dernier quand tout ce qui suit a été supprimé.</returns>
-    public static int FindOutputIndex(IReadOnlyList<int> mapped, int frameNumber)
-    {
-        if (mapped.Count == 0) return -1;
-        for (int i = 0; i < mapped.Count; i++)
-            if (mapped[i] >= frameNumber) return i;
-        return mapped.Count - 1;
-    }
-
-    /// <summary>Déroule le plan effectif sur la liste de frames d'origine,
-    /// dans l'ordre : chaque frame produit 0 (supprimée), 1 (inchangée) ou
-    /// N (dupliquée ×N) occurrences dans la sortie.</summary>
-    private static List<VideoFrame> BuildOutputSequence(
-        IReadOnlyList<VideoFrame> frames, IReadOnlyDictionary<int, MoshOperation> plan) =>
-        Fold(frames, plan, f => f);
-
-    private static List<T> Fold<T>(
-        IReadOnlyList<VideoFrame> frames, IReadOnlyDictionary<int, MoshOperation> plan, Func<VideoFrame, T> select)
-    {
-        var result = new List<T>(frames.Count);
-        foreach (var frame in frames)
-        {
-            if (plan.TryGetValue(frame.Number, out var op))
-            {
-                switch (op)
-                {
-                    case DeleteFrame:
-                        continue;
-                    case DuplicateFrame dup:
-                        for (int i = 0; i < dup.Times; i++) result.Add(select(frame));
-                        continue;
-                }
-            }
-            result.Add(select(frame));
-        }
         return result;
     }
 

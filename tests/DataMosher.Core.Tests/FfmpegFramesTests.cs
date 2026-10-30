@@ -53,7 +53,7 @@ public class FfmpegFramesTests
         var opts = new DestructionOptions { Seed = 1, Density = 1.0, BlockSize = 8, Operator = DestructionOperator.Fixed, FixedValue = 0xFF };
         new OperationJournal(buffer).Apply(DestructionEngine.BuildBatch(buffer, opts, mask));
 
-        var rendered = AviWriter.Render(buffer, new MoshScript());
+        var rendered = AviWriter.Render(buffer, new SequenceScript());
         string sourcePath = Path.Combine(Path.GetTempPath(), $"datamosher-src-{Guid.NewGuid():N}.avi");
         string outDir = TempDir();
         try
@@ -72,23 +72,24 @@ public class FfmpegFramesTests
     }
 
     [Fact]
-    public async Task ExtractAll_Matches_The_Output_Count_After_A_Deletion()
+    public async Task ExtractAll_Matches_The_Output_Count_After_Montage_Edits()
     {
         // Le pivot de la synchro A/B côté UI : le nombre de JPEG émis pour le
         // rendu moshé doit coller EXACTEMENT au nombre d'entrées que
-        // MapToOutputFrameNumbers annonce pour ce même script — sinon l'écran
+        // MoshSequence.Expand annonce pour ce même script — sinon l'écran
         // Original et la tête de lecture finiraient par pointer sur la
         // mauvaise frame en fin de clip.
         var bytes = AviFixtures.Generate(frameCount: 20, gopSize: 5);
         var buffer = FileBuffer.FromBytes("x.avi", bytes);
         var frames = AviIndex.Parse(buffer);
 
-        var script = new MoshScript();
-        script.Apply(new DeleteFrame(5));
-        script.Apply(new DuplicateFrame(7, 4));
+        var script = new SequenceScript();
+        script.Apply(new DeleteUnit(5));
+        script.Apply(new RepeatUnit(7, 4));
+        script.Apply(new InsertUnits(2, 12, 3, 2, SkipKeyUnits: false)); // un collage, I-frame 15 non comprise
 
         var rendered = AviWriter.Render(buffer, script);
-        var mapped = AviWriter.MapToOutputFrameNumbers(frames, script);
+        var mapped = MoshSequence.Expand(frames, script);
 
         string sourcePath = Path.Combine(Path.GetTempPath(), $"datamosher-src-{Guid.NewGuid():N}.avi");
         string outDir = TempDir();

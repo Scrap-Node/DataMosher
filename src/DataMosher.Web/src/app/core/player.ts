@@ -1,5 +1,6 @@
 import { Injectable, signal } from '@angular/core';
 import type { Clip } from './api';
+import type { Place } from './sequence';
 
 /** Un clip en cours : sa position dans la fenêtre jouée, et l'horloge qui l'avance. */
 interface Run {
@@ -26,15 +27,19 @@ export class Player {
   readonly speedPct = signal(100);
   readonly loop = signal(true);
 
-  /** Appelé à chaque arrêt avec la frame source atteinte, pour reprendre la main. */
-  onPause?: (sourceFrame: number) => void;
+  /**
+   * Appelé à chaque arrêt avec la place atteinte sur la timeline, pour
+   * reprendre la main : une frame collée s'arrête sur son point de collage,
+   * avec son rang, pas sur la frame d'où elle a été copiée.
+   */
+  onPause?: (place: Place) => void;
 
   private run: Run | null = null;
 
-  /** La frame source affichée en ce moment, ou null hors lecture. */
-  sourceFrame(): number | null {
+  /** La place sur la timeline de l'image affichée en ce moment, ou null hors lecture. */
+  place(): Place | null {
     const clip = this.clip();
-    return clip ? clip.mapped[this.pos()] : null;
+    return clip ? { frame: clip.positions[this.pos()], slot: clip.slots[this.pos()] } : null;
   }
 
   /** L'indice de sortie absolu, celui des images du clip moshé. */
@@ -65,20 +70,8 @@ export class Player {
     if (!this.run || !this.playing()) return;
     this.stopClock();
     this.playing.set(false);
-    const frame = this.sourceFrame();
-    if (frame !== null) this.onPause?.(frame);
-  }
-
-  /** Pas à pas, en pause seulement : pendant la lecture ce serait une saccade de plus. */
-  step(delta: number): boolean {
-    const run = this.run;
-    if (!run || this.playing()) return false;
-    const next = Math.min(run.clip.mapped.length - 1, Math.max(0, run.pos + delta));
-    if (next === run.pos) return false;
-    run.pos = next;
-    this.pos.set(next);
-    this.onPause?.(run.clip.mapped[next]);
-    return true;
+    const place = this.place();
+    if (place) this.onPause?.(place);
   }
 
   /** L'état a changé : le clip ne correspond plus, on l'oublie. */

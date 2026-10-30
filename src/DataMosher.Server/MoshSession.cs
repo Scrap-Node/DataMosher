@@ -9,7 +9,7 @@ namespace DataMosher.Server;
 
 /// <summary>
 /// Une vidéo importée et tout ce qui la suit : l'AVI source, le montage
-/// (<see cref="MoshScript"/>) et la destruction d'octets (son propre journal),
+/// (<see cref="SequenceScript"/>) et la destruction d'octets (son propre journal),
 /// les aperçus et les clips de lecture, rangés dans un dossier temporaire qui
 /// lui appartient. Toutes les opérations passent une à une par
 /// <see cref="Gate"/> : rendu de l'AVI moshé et extractions ffmpeg ne doivent
@@ -23,6 +23,11 @@ public sealed class MoshSession
     /// le disque à chaque édition, et un navigateur peinerait à le précharger.
     /// </summary>
     public const int MaxPlaybackFrames = 1200;
+
+    /// <summary>Copies d'un même collage, au plus : comme la duplication.</summary>
+    public const int MaxPasteTimes = 40;
+
+    private const long Mb = 1024L * 1024L;
 
     private readonly FfmpegRunner _runner;
     private readonly FrameCache _origCache;
@@ -62,7 +67,7 @@ public sealed class MoshSession
     public string SourceAviPath { get; }
     public int MaxMb { get; }
     public double Fps { get; }
-    public MoshScript Script { get; } = new();
+    public SequenceScript Script { get; } = new();
     public OperationJournal Journal { get; }
     public SemaphoreSlim Gate { get; } = new(1, 1);
 
@@ -97,12 +102,15 @@ public sealed class MoshSession
 
     // ---------- montage ----------
 
+    /// <summary>La séquence de sortie de l'état courant : d'où vient chaque frame du rendu, et où elle joue.</summary>
+    public SequenceOutput Output() => MoshSequence.Expand(Frames, Script);
+
     /// <summary>Supprime une I-frame, ou la restaure si elle l'était.</summary>
     public bool ToggleDelete(int frame)
     {
         if (!IsFrame(frame) || !Frames[frame].IsKeyframe) return false;
-        if (Script.EffectivePlan().GetValueOrDefault(frame) is DeleteFrame) Script.Apply(new ClearFrame(frame));
-        else Script.Apply(new DeleteFrame(frame));
+        if (Script.EffectivePlan().Units.GetValueOrDefault(frame) is DeleteUnit) Script.Apply(new ClearUnit(frame));
+        else Script.Apply(new DeleteUnit(frame));
         return true;
     }
 
@@ -110,17 +118,63 @@ public sealed class MoshSession
     public bool Duplicate(int frame, int times)
     {
         if (!IsFrame(frame) || Frames[frame].IsKeyframe) return false;
-        Script.Apply(new DuplicateFrame(frame, Math.Clamp(times, 2, 40)));
+        Script.Apply(new RepeatUnit(frame, Math.Clamp(times, 2, 40)));
         return true;
     }
 
-    /// <summary>Retire l'édition portée par une frame.</summary>
+    /// <summary>Retire l'édition portée par une frame, sans toucher à ce qui est collé après elle.</summary>
     public bool Clear(int frame)
     {
-        if (!IsFrame(frame) || !Script.EffectivePlan().ContainsKey(frame)) return false;
-        Script.Apply(new ClearFrame(frame));
+        if (!IsFrame(frame) || !Script.EffectivePlan().Units.ContainsKey(frame)) return false;
+        Script.Apply(new ClearUnit(frame));
         return true;
     }
+
+    /// <summary>
+    /// Colle les frames <c>[first, first + count)</c>, telles qu'importées, juste
+    /// après la frame <paramref name="after"/>, <paramref name="times"/> fois de
+    /// suite : la vidéo s'allonge d'autant. Avec <paramref name="pFramesOnly"/>,
+    /// les I-frames de la plage restent de côté, et seul le mouvement voyage.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">Rien à coller (que des
+    /// I-frames sans elles), ou un rendu qui dépasserait le cap RAM.</exception>
+    public bool Paste(int after, int first, int count, int times, bool pFramesOnly)
+    {
+        if (!IsFrame(after) || !IsFrame(first) || count < 1 || first + count > Frames.Count) return false;
+        var insert = new InsertUnits(after, first, count, Math.Clamp(times, 1, MaxPasteTimes), pFramesOnly);
+
+        long added = insert.Times *
+            insert.SourceUnits(MoshSequence.IsKeyframe(Frames)).Sum(u => MoshSequence.RenderedBytes(Frames[u]));
+        if (added == 0)
+            throw new InvalidOperationException("Rien à coller : la copie ne contient que des I-frames.");
+
+        // Le cap RAM borne aussi le rendu : il est tenu en mémoire le temps de l'écrire.
+        long rendered = RenderedBytesEstimate(Output()) + added;
+        if (rendered > MaxMb * Mb)
+        {
+            throw new InvalidOperationException(
+                $"Collage refusé : le rendu passerait à {rendered / (double)Mb:0} Mo, au-delà du cap RAM ({MaxMb} Mo). " +
+                "Colle moins de frames, ou moins de fois.");
+        }
+
+        Script.Apply(insert);
+        return true;
+    }
+
+    /// <summary>Retire tout ce qui est collé après une frame.</summary>
+    public bool ClearPastes(int after)
+    {
+        if (!IsFrame(after) || !Script.EffectivePlan().Insertions.ContainsKey(after)) return false;
+        Script.Apply(new ClearInsertions(after));
+        return true;
+    }
+
+    /// <summary>Taille du rendu de <paramref name="output"/>, à quelques octets
+    /// près : le fichier source, moins ses frames, plus celles de la sortie.</summary>
+    private long RenderedBytesEstimate(SequenceOutput output) =>
+        Buffer.Length
+        - Frames.Sum(MoshSequence.RenderedBytes)
+        + output.Slots.Sum(s => MoshSequence.RenderedBytes(Frames[s.Source]));
 
     // ---------- destruction d'octets ----------
 
@@ -183,11 +237,15 @@ public sealed class MoshSession
     /// c'est la première frame survivante qui suit : elle joue à cette place,
     /// et c'est elle qui porte la bavure. Null seulement si la sortie est vide.
     /// </summary>
-    public async Task<string?> MoshedImageAsync(int frame, CancellationToken ct)
+    /// <param name="slot">Le rang, parmi les frames qui jouent à cette position
+    /// (copies d'une duplication, frames collées après elle), de celle à
+    /// montrer. Hors bornes, la première.</param>
+    public async Task<string?> MoshedImageAsync(int frame, int slot, CancellationToken ct)
     {
-        var mapped = AviWriter.MapToOutputFrameNumbers(Frames, Script);
-        int outputIndex = AviWriter.FindOutputIndex(mapped, frame);
+        var output = Output();
+        int outputIndex = output.FindSlot(frame);
         if (outputIndex < 0) return null;
+        if (slot > 0 && slot < output.CountAt(frame)) outputIndex += slot;
 
         string hash = CombinedHash();
         string key = $"{hash}-{outputIndex}";
@@ -224,15 +282,15 @@ public sealed class MoshSession
         string hash = CombinedHash();
         await EnsureMoshedRenderAsync(hash, ct);
 
-        var mapped = AviWriter.MapToOutputFrameNumbers(Frames, Script);
-        if (mapped.Count == 0)
+        var output = Output();
+        if (output.Count == 0)
             throw new InvalidOperationException("Rien à lire : toutes les frames sont supprimées.");
 
-        int center = Math.Max(0, AviWriter.FindOutputIndex(mapped, frame));
-        int start = 0, end = mapped.Count;
-        if (mapped.Count > MaxPlaybackFrames)
+        int center = Math.Max(0, output.FindSlot(frame));
+        int start = 0, end = output.Count;
+        if (output.Count > MaxPlaybackFrames)
         {
-            start = Math.Clamp(center - MaxPlaybackFrames / 2, 0, mapped.Count - MaxPlaybackFrames);
+            start = Math.Clamp(center - MaxPlaybackFrames / 2, 0, output.Count - MaxPlaybackFrames);
             end = start + MaxPlaybackFrames;
         }
 
@@ -240,7 +298,7 @@ public sealed class MoshSession
         if (!System.IO.Directory.Exists(origDir) || !System.IO.Directory.EnumerateFiles(origDir, "*.jpg").Any())
             await FfmpegFrames.ExtractAllAsync(_runner, SourceAviPath, origDir, ct: ct);
 
-        bool windowed = end - start < mapped.Count;
+        bool windowed = end - start < output.Count;
         string moshClip = windowed ? $"{hash}-w{start}" : hash;
         string moshDir = PlaybackDirectory(moshClip, "mosh");
         if (!System.IO.Directory.Exists(moshDir) || !System.IO.Directory.EnumerateFiles(moshDir, "*.jpg").Any())
@@ -252,7 +310,19 @@ public sealed class MoshSession
                 ct: ct);
         }
 
-        return new PlaybackDto("orig", moshClip, start, end, mapped.Skip(start).Take(end - start).ToArray(), Fps);
+        // Le rang de chaque frame parmi celles qui jouent à sa position, compté
+        // sur toute la sortie : une fenêtre peut commencer au milieu d'un collage.
+        var slots = new int[output.Count];
+        for (int i = 1; i < slots.Length; i++)
+            slots[i] = output.Slots[i].Position == output.Slots[i - 1].Position ? slots[i - 1] + 1 : 0;
+
+        var window = output.Slots.Skip(start).Take(end - start).ToArray();
+        return new PlaybackDto(
+            "orig", moshClip, start, end,
+            window.Select(s => s.Source).ToArray(),
+            window.Select(s => s.Position).ToArray(),
+            slots[start..end],
+            Fps);
     }
 
     /// <summary>Dossier des JPEG d'un clip : « orig » pour la source, le hash de l'état pour un rendu moshé.</summary>
@@ -287,7 +357,7 @@ public sealed class MoshSession
     /// <exception cref="InvalidOperationException">Toutes les frames sont supprimées : rien à exporter.</exception>
     public async Task<ExportJob> StartExportAsync(ExportFormat format, string? savePath, CancellationToken ct)
     {
-        int frames = AviWriter.MapToOutputFrameNumbers(Frames, Script).Count;
+        int frames = Output().Count;
         if (frames == 0) throw new InvalidOperationException("Rien à exporter : toutes les frames sont supprimées.");
 
         DiscardExport();

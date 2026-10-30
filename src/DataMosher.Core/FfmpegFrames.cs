@@ -15,7 +15,7 @@ namespace DataMosher.Core;
 /// (<c>ffprobe -count_frames</c> et le nombre de JPEG émis coïncident,
 /// "-fps_mode passthrough" ne réordonne ni n'insère rien). Voir
 /// <c>FfmpegFramesTests</c>, qui épingle ça croisé avec
-/// <see cref="AviWriter.MapToOutputFrameNumbers"/> plutôt qu'avec une
+/// <see cref="MoshSequence.Expand"/> plutôt qu'avec une
 /// constante écrite à la main.
 /// </summary>
 public static class FfmpegFrames
@@ -30,7 +30,7 @@ public static class FfmpegFrames
     /// décodée dans <paramref name="outputDirectory"/>, nommées "0.jpg",
     /// "1.jpg", … (indexation 0-based, alignée sur
     /// <see cref="VideoFrame.Number"/> et sur les indices de sortie de
-    /// <see cref="AviWriter.MapToOutputFrameNumbers"/> — pas de padding,
+    /// <see cref="MoshSequence.Expand"/> — pas de padding,
     /// pour que l'appelant HTTP construise le nom directement depuis
     /// l'indice sans connaître la largeur du champ). Renvoie le nombre de
     /// frames effectivement écrites.

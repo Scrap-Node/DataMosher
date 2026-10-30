@@ -150,7 +150,7 @@ public class AviRegionsTests
         var opts = new DestructionOptions { Seed = 1, Density = 1.0, BlockSize = 8, Operator = DestructionOperator.Fixed, FixedValue = 0xFF };
         new OperationJournal(buffer).Apply(DestructionEngine.BuildBatch(buffer, opts, mask));
 
-        var output = AviWriter.Render(buffer, new MoshScript()); // script vide : juste reconstruire
+        var output = AviWriter.Render(buffer, new SequenceScript()); // script vide : juste reconstruire
 
         var reparsed = AviIndex.Parse(FileBuffer.FromBytes("out.avi", output));
         Assert.Equal(20, reparsed.Count);
@@ -176,7 +176,7 @@ public class AviRegionsTests
         var opts = new DestructionOptions { Seed = seed, Density = 1.0, BlockSize = 8, Operator = DestructionOperator.Fixed, FixedValue = 0xFF };
         new OperationJournal(buffer).Apply(DestructionEngine.BuildBatch(buffer, opts, mask));
 
-        var output = AviWriter.Render(buffer, new MoshScript());
+        var output = AviWriter.Render(buffer, new SequenceScript());
         var report = AviFixtures.Decode(output);
 
         // Le décodeur ne renonce pas...
@@ -202,8 +202,8 @@ public class AviRegionsTests
         var opts = new DestructionOptions { Seed = 1, Density = 0.5, BlockSize = 16, Operator = DestructionOperator.Xor, XorMask = 0x33 };
         new OperationJournal(buffer).Apply(DestructionEngine.BuildBatch(buffer, opts, mask));
 
-        var script = new MoshScript();
-        script.Apply(new DeleteFrame(5)); // une I-frame, en plus de la destruction d'octets
+        var script = new SequenceScript();
+        script.Apply(new DeleteUnit(5)); // une I-frame, en plus de la destruction d'octets
 
         var output = AviWriter.Render(buffer, script);
         var reparsed = AviIndex.Parse(FileBuffer.FromBytes("out.avi", output));

@@ -53,6 +53,9 @@ internal static class DataMosherApi
             EditAsync(id, store, ct, s => s.Duplicate(frame, times ?? 8)));
         video.MapPost("/frames/{frame:int}/clear", (string id, int frame, MoshSessionStore store, CancellationToken ct) =>
             EditAsync(id, store, ct, s => s.Clear(frame)));
+        video.MapPost("/frames/{frame:int}/paste", PasteAsync);
+        video.MapPost("/frames/{frame:int}/clear-pastes", (string id, int frame, MoshSessionStore store, CancellationToken ct) =>
+            EditAsync(id, store, ct, s => s.ClearPastes(frame)));
         video.MapPost("/script/{step}", ScriptStepAsync);
 
         // destruction d'octets
@@ -144,12 +147,12 @@ internal static class DataMosherApi
         foreach (var f in s.Frames)
         {
             int v = f.IsKeyframe ? 1 : 0;
-            switch (plan.GetValueOrDefault(f.Number))
+            switch (plan.Units.GetValueOrDefault(f.Number))
             {
-                case DeleteFrame:
+                case DeleteUnit:
                     v |= 2;
                     break;
-                case DuplicateFrame d:
+                case RepeatUnit d:
                     v |= 4;
                     duplicates[f.Number] = d.Times;
                     break;
@@ -157,6 +160,13 @@ internal static class DataMosherApi
             if (f.Number < s.Bent.Length && s.Bent[f.Number]) v |= 8;
             flags[f.Number] = v;
         }
+
+        var isKeyframe = MoshSequence.IsKeyframe(s.Frames);
+        var insertions = plan.Insertions
+            .OrderBy(p => p.Key)
+            .SelectMany(p => p.Value)
+            .Select(i => new InsertionDto(i.After, i.First, i.Count, i.Times, i.SkipKeyUnits, i.SlotCount(isKeyframe)))
+            .ToArray();
 
         return new MoshStateDto(
             s.Id,
@@ -166,9 +176,10 @@ internal static class DataMosherApi
             s.Frames.Count,
             s.Frames.Count(f => f.IsKeyframe),
             s.Fps,
-            AviWriter.MapToOutputFrameNumbers(s.Frames, s.Script).Count,
+            s.Output().Count,
             flags,
             duplicates,
+            insertions,
             s.CombinedHash(),
             new HistoryDto(s.Script.Applied.Count, s.Script.CanUndo, s.Script.CanRedo),
             new HistoryDto(s.Journal.History.Count, s.Journal.CanUndo, s.Journal.CanRedo));
@@ -189,15 +200,18 @@ internal static class DataMosherApi
     /// <summary>
     /// La frame dans le rendu moshé courant. <c>h</c> est le hash d'état que le
     /// front a reçu : s'il ne correspond plus, l'image demandée n'existe plus et
-    /// le navigateur ne doit rien garder en cache sous cette adresse.
+    /// le navigateur ne doit rien garder en cache sous cette adresse. <c>slot</c>
+    /// choisit, parmi les frames qui jouent à cette position (copies d'une
+    /// duplication, frames collées), celle à montrer.
     /// </summary>
-    private static Task<IResult> MoshedImageAsync(string id, int frame, string? h, HttpResponse response, MoshSessionStore store, CancellationToken ct) =>
+    private static Task<IResult> MoshedImageAsync(
+        string id, int frame, string? h, int? slot, HttpResponse response, MoshSessionStore store, CancellationToken ct) =>
         WithSessionAsync(id, store, ct, async s =>
         {
             if (frame < 0 || frame >= s.Frames.Count) return Results.NotFound();
             if (h is not null && h != s.CombinedHash())
                 return Results.Problem(detail: "L'état a changé depuis : recharge l'aperçu.", statusCode: StatusCodes.Status409Conflict);
-            string? path = await s.MoshedImageAsync(frame, ct);
+            string? path = await s.MoshedImageAsync(frame, slot ?? 0, ct);
             if (path is null)
                 return Results.Problem(detail: "Rien à montrer : le montage a supprimé toutes les frames.", statusCode: StatusCodes.Status404NotFound);
             response.Headers.CacheControl = h is null ? "no-store" : "private, max-age=31536000, immutable";
@@ -208,6 +222,26 @@ internal static class DataMosherApi
 
     private static Task<IResult> EditAsync(string id, MoshSessionStore store, CancellationToken ct, Func<MoshSession, bool> edit) =>
         WithSessionAsync(id, store, ct, s => Task.FromResult(Results.Ok(new ActionResult(edit(s), State(s)))));
+
+    /// <summary>
+    /// Colle les frames <c>[first, first + count)</c> après la frame
+    /// <c>frame</c>. Un collage impossible (que des I-frames sans elles, cap
+    /// RAM dépassé) est refusé avec sa raison, pas seulement « sans effet ».
+    /// </summary>
+    private static Task<IResult> PasteAsync(
+        string id, int frame, int first, int count, int? times, bool? pFramesOnly, MoshSessionStore store, CancellationToken ct) =>
+        WithSessionAsync(id, store, ct, s =>
+        {
+            try
+            {
+                bool changed = s.Paste(frame, first, count, times ?? 1, pFramesOnly ?? false);
+                return Task.FromResult(Results.Ok(new ActionResult(changed, State(s))));
+            }
+            catch (InvalidOperationException ex)
+            {
+                return Task.FromResult(Refused(ex.Message));
+            }
+        });
 
     private static Task<IResult> ScriptStepAsync(string id, string step, MoshSessionStore store, CancellationToken ct) =>
         WithSessionAsync(id, store, ct, s =>

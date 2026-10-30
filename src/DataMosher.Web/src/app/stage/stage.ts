@@ -27,6 +27,7 @@ import {
 import { FRAME } from '../core/api';
 import { formatCount } from '../core/format';
 import { Player } from '../core/player';
+import { pasteMarks } from '../core/sequence';
 import { Workspace } from '../core/workspace';
 import { drawOverview, drawTimeline, type TimelineColors } from './draw';
 
@@ -78,10 +79,14 @@ export class Stage {
     MAGNIFICATION.format(this.ws.view().magnification),
   );
 
-  /** Frame montrée : celle du clip pendant la lecture, sinon la frame courante. */
+  /**
+   * Frame de la timeline où se tient la tête : pendant la lecture, la position
+   * de l'image du clip (une frame collée reste sur son point de collage),
+   * sinon la frame courante.
+   */
   private readonly shownFrame = computed(() =>
     this.player.playing()
-      ? (this.player.sourceFrame() ?? this.ws.currentFrame())
+      ? (this.player.place()?.frame ?? this.ws.currentFrame())
       : this.ws.currentFrame(),
   );
 
@@ -135,10 +140,12 @@ export class Stage {
       });
     });
 
-    // Timeline et mini-carte suivent l'état, la frame courante, le zoom, le thème et la taille
+    // Timeline et mini-carte suivent l'état, la frame courante, la sélection,
+    // le zoom, le thème et la taille
     afterRenderEffect(() => {
       const state = this.ws.state();
       const current = this.ws.currentFrame();
+      const selection = this.ws.selection();
       const view = this.ws.view();
       this.theme.theme();
       this.size();
@@ -147,8 +154,9 @@ export class Stage {
       if (!state || !timeline || !overview) return;
       untracked(() => {
         const colors = this.colors();
-        drawTimeline(timeline, state.frames, current, view, colors);
-        drawOverview(overview, state.frames, colors);
+        const pastes = pasteMarks(state);
+        drawTimeline(timeline, state.frames, current, view, colors, { selection, pastes });
+        drawOverview(overview, state.frames, colors, pastes);
       });
     });
   }
@@ -163,12 +171,18 @@ export class Stage {
       deletedStroke: t.rgba('--scrap-danger-text', 0.95),
       bent: t.rgba('--scrap-info-text', 0.9),
       current: t.color('--scrap-data-playhead'),
+      pasted: t.color('--scrap-data-added'),
+      selection: t.rgba('--scrap-data-playhead', 0.12),
     };
   }
 
   // ---------- timeline ----------
 
-  /** Un clic sur la timeline : la frame visée devient courante, et une I-frame bascule sa suppression. */
+  /**
+   * Un clic sur la timeline : la frame visée devient courante, et une I-frame
+   * bascule sa suppression. Maj+clic étend la sélection jusqu'à elle, sans
+   * rien supprimer.
+   */
   protected onTimelineClick(event: MouseEvent): void {
     const el = event.currentTarget as HTMLElement;
     const v = fractionIn(event, el);
@@ -176,6 +190,10 @@ export class Stage {
     if (v === null || n === 0) return;
     const fraction = this.ws.view().toFile(v);
     const index = Math.min(n - 1, Math.max(0, Math.round(fraction * n - 0.5)));
+    if (event.shiftKey) {
+      this.ws.extendSelection(index);
+      return;
+    }
     void this.ws.clickFrame(this.snapToKeyframe(fraction, index, el.clientWidth));
   }
 

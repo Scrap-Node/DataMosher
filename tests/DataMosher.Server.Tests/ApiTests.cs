@@ -117,6 +117,54 @@ public sealed class ApiTests : IAsyncLifetime
         Assert.Empty(cleared.State.Duplicates);
     }
 
+    [Fact]
+    public async Task PastingFrames_InsertsThemAfterAFrame_InTheSameHistory()
+    {
+        var state = await ImportAsync(gop: 10);
+        string video = $"/api/videos/{state.Id}";
+
+        var pasted = await PostAsync<ActionResult>($"{video}/frames/20/paste?first=12&count=5&times=2");
+        Assert.True(pasted.Changed);
+        Assert.Equal(50, pasted.State.OutputFrames);
+        Assert.Equal(new InsertionDto(20, 12, 5, 2, false, 10), Assert.Single(pasted.State.Insertions));
+        Assert.NotEqual(state.Hash, pasted.State.Hash);
+
+        // sans les I-frames : 8 à 12, moins l'I-frame 10, à la suite du premier collage
+        var motionOnly = await PostAsync<ActionResult>($"{video}/frames/20/paste?first=8&count=5&pFramesOnly=true");
+        Assert.Equal(54, motionOnly.State.OutputFrames);
+        Assert.Equal([10, 4], motionOnly.State.Insertions.Select(i => i.Total));
+
+        var undone = await PostAsync<ActionResult>($"{video}/script/undo");
+        Assert.True(undone.Changed);
+        Assert.Equal(50, undone.State.OutputFrames);
+
+        var cleared = await PostAsync<ActionResult>($"{video}/frames/20/clear-pastes");
+        Assert.True(cleared.Changed);
+        Assert.Empty(cleared.State.Insertions);
+        Assert.Equal(40, cleared.State.OutputFrames);
+        Assert.False((await PostAsync<ActionResult>($"{video}/frames/20/clear-pastes")).Changed);
+    }
+
+    [Fact]
+    public async Task Paste_RefusesWhatItCannotDo_AndSaysWhy()
+    {
+        var state = await ImportAsync(gop: 10, maxMb: 1);
+        string video = $"/api/videos/{state.Id}";
+
+        Assert.False((await PostAsync<ActionResult>($"{video}/frames/5/paste?first=38&count=5")).Changed);
+
+        var onlyKeyframes = await _client.PostAsync($"{video}/frames/5/paste?first=10&count=1&pFramesOnly=true", null);
+        Assert.Equal(HttpStatusCode.BadRequest, onlyKeyframes.StatusCode);
+        Assert.StartsWith("Rien à coller", await DetailAsync(onlyKeyframes));
+
+        var tooBig = await _client.PostAsync($"{video}/frames/5/paste?first=0&count=40&times=40", null);
+        Assert.Equal(HttpStatusCode.BadRequest, tooBig.StatusCode);
+        Assert.Contains("cap RAM", await DetailAsync(tooBig));
+
+        var after = await _client.GetFromJsonAsync<MoshStateDto>(video, Json);
+        Assert.Equal(0, after!.Script.Count);
+    }
+
     // ---------- destruction ----------
 
     [Fact]
@@ -210,6 +258,29 @@ public sealed class ApiTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task PastedFrames_HaveTheirOwnPreview_AndPlayAfterTheirPastePoint()
+    {
+        var state = await ImportAsync(gop: 10);
+        string video = $"/api/videos/{state.Id}";
+        var pasted = await PostAsync<ActionResult>($"{video}/frames/20/paste?first=12&count=3");
+        string h = pasted.State.Hash;
+
+        // rang 0 : l'I-frame 20 elle-même ; rang 1 : la P-frame 12, décodée sur l'I-frame 20
+        var own = await _client.GetByteArrayAsync($"{video}/frames/20/moshed.jpg?h={h}");
+        var firstPasted = await _client.GetByteArrayAsync($"{video}/frames/20/moshed.jpg?h={h}&slot=1");
+        var outOfRange = await _client.GetByteArrayAsync($"{video}/frames/20/moshed.jpg?h={h}&slot=9");
+        Assert.NotEqual(own, firstPasted);
+        Assert.Equal(own, outOfRange);
+
+        // la tête de lecture reste sur la frame 20 pendant le collage
+        var clip = await PostAsync<PlaybackDto>($"{video}/playback?frame=0");
+        Assert.Equal(43, clip.End);
+        Assert.Equal([20, 12, 13, 14, 21], clip.Mapped[20..25]);
+        Assert.Equal([20, 20, 20, 20, 21], clip.Positions[20..25]);
+        Assert.Equal([0, 1, 2, 3, 0], clip.Slots[20..25]);
+    }
+
+    [Fact]
     public async Task Export_DownloadsTheMoshedAviUnderItsName()
     {
         var state = await ImportAsync(gop: 10);
@@ -287,9 +358,9 @@ public sealed class ApiTests : IAsyncLifetime
         }
     }
 
-    private async Task<MoshStateDto> ImportAsync(int gop)
+    private async Task<MoshStateDto> ImportAsync(int gop, int maxMb = 200)
     {
-        var response = await PostVideoAsync(Mp4.Value, "essai.mp4", gop: gop);
+        var response = await PostVideoAsync(Mp4.Value, "essai.mp4", maxMb, gop);
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
         return (await response.Content.ReadFromJsonAsync<MoshStateDto>(Json))!;
     }
