@@ -22,6 +22,20 @@ export interface HistoryState {
 /** Drapeaux d'une frame dans `MoshState.frames`. */
 export const FRAME = { keyframe: 1, deleted: 2, duplicated: 4, bent: 8 } as const;
 
+/**
+ * Un collage : les frames `first` à `first + count - 1`, collées `times` fois
+ * après la frame `after`, sans leurs I-frames si `pFramesOnly`. `total` est le
+ * nombre de frames qu'il ajoute à la sortie.
+ */
+export interface Insertion {
+  after: number;
+  first: number;
+  count: number;
+  times: number;
+  pFramesOnly: boolean;
+  total: number;
+}
+
 /** L'état d'une vidéo importée, renvoyé après chaque action. */
 export interface MoshState {
   id: string;
@@ -36,6 +50,8 @@ export interface MoshState {
   frames: number[];
   /** Nombre de copies des frames dupliquées. */
   duplicates: Record<string, number>;
+  /** Les collages, dans l'ordre où ils jouent. */
+  insertions: Insertion[];
   /** Identifie l'état du rendu moshé : clé des images. */
   hash: string;
   script: HistoryState;
@@ -67,13 +83,20 @@ export interface DestructionRequest {
   seed: number | null;
 }
 
-/** Un clip prêt à jouer : les images [start, end) du rendu moshé, et leurs frames sources. */
+/**
+ * Un clip prêt à jouer : les images [start, end) du rendu moshé. Pour chacune,
+ * `mapped` donne la frame source (l'original montré en regard), `positions` la
+ * frame de la timeline où elle joue (une frame collée joue après son point de
+ * collage), et `slots` son rang parmi celles qui jouent à cette position.
+ */
 export interface Clip {
   origClip: string;
   moshClip: string;
   start: number;
   end: number;
   mapped: number[];
+  positions: number[];
+  slots: number[];
   fps: number;
 }
 
@@ -114,6 +137,24 @@ export class DataMosherApi {
     return this.post(`/api/videos/${id}/frames/${frame}/clear`);
   }
 
+  /** Colle les frames [first, first + count) après la frame `after`, `times` fois. */
+  paste(
+    id: string,
+    after: number,
+    first: number,
+    count: number,
+    times: number,
+    pFramesOnly: boolean,
+  ): Promise<ActionResult> {
+    return this.post(
+      `/api/videos/${id}/frames/${after}/paste?first=${first}&count=${count}&times=${times}&pFramesOnly=${pFramesOnly}`,
+    );
+  }
+
+  clearPastes(id: string, after: number): Promise<ActionResult> {
+    return this.post(`/api/videos/${id}/frames/${after}/clear-pastes`);
+  }
+
   scriptStep(id: string, step: 'undo' | 'redo' | 'reset'): Promise<ActionResult> {
     return this.post(`/api/videos/${id}/script/${step}`);
   }
@@ -151,9 +192,14 @@ export class DataMosherApi {
     return `/api/videos/${id}/frames/${frame}/original.jpg`;
   }
 
-  /** La frame dans le rendu moshé ; le hash d'état en fait une adresse stable. */
-  moshedImage(id: string, frame: number, hash: string): string {
-    return `/api/videos/${id}/frames/${frame}/moshed.jpg?h=${encodeURIComponent(hash)}`;
+  /**
+   * La frame dans le rendu moshé ; le hash d'état en fait une adresse stable.
+   * `slot` choisit, parmi les frames qui jouent à cette position (copies d'une
+   * duplication, frames collées), celle à montrer.
+   */
+  moshedImage(id: string, frame: number, hash: string, slot = 0): string {
+    const url = `/api/videos/${id}/frames/${frame}/moshed.jpg?h=${encodeURIComponent(hash)}`;
+    return slot > 0 ? `${url}&slot=${slot}` : url;
   }
 
   clipImage(id: string, clip: string, kind: 'orig' | 'mosh', index: number): string {

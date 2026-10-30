@@ -27,7 +27,7 @@ l'import via ffmpeg embarqué.
 
 | Projet | Rôle |
 |---|---|
-| `DataMosher.Core` | `Riff.Walk` récursif, `AviIndex.Parse` (index de frames typées I/P), `AviRegions` (masque de destruction multi-régions), `MoshScript` (suppression/duplication) + `AviWriter`, `FfmpegRunner`/import/vignettes/cache, `FfmpegFrames` (extraction JPEG par lot pour la lecture). |
+| `DataMosher.Core` | `Riff.Walk` récursif, `AviIndex.Parse` (index de frames typées I/P), `AviRegions` (masque de destruction multi-régions), `MoshSequence` (le montage du core appliqué aux frames : I-frames comme unités clés) + `AviWriter`, `FfmpegRunner`/import/vignettes/cache, `FfmpegFrames` (extraction JPEG par lot pour la lecture). |
 | `DataMosher.Server` | L'API (`/api`) et le service du front, partagés par les deux hôtes ; compile `DataMosher.Web` dans son `wwwroot`. Chaque vidéo importée a sa session : AVI source, montage, journal de destruction, aperçus et clips de lecture dans un dossier temporaire. |
 | `DataMosher.Web` | Le front, en Angular, sur [`@scrapnode/scrap-ui`](https://github.com/Scrap-Node/ScrapUI) : timeline de frames, sélection, aperçu avant/après, transport de lecture, module Destruction. |
 | `DataMosher.WebHost` | Hôte web, ouvert dans un navigateur. |
@@ -35,7 +35,8 @@ l'import via ffmpeg embarqué.
 | `DataMosher.Core.Tests`, `DataMosher.Server.Tests` | Tests du moteur et de l'API (ffmpeg requis sur le PATH). |
 
 Le cœur de destruction d'octets (`FileBuffer`, `OperationJournal`,
-`DestructionEngine`, `DiffMap`, `ViewWindow`…) vient du dépôt
+`DestructionEngine`, `DiffMap`, `ViewWindow`…) et le montage d'une suite d'unités
+(`SequenceScript` : supprimer, répéter, coller, avec son historique) viennent du dépôt
 **[DataGlitchCore](https://github.com/Scrap-Node/DataGlitchCore)**, partagé avec
 DataBender. L'interface n'en vient plus : elle vit dans `DataMosher.Web`, construite
 avec la lib commune.
@@ -79,7 +80,11 @@ celui de DataBender :
 
 Une passe de destruction s'annonce par un toast qui propose de l'annuler ; l'export
 terminé et les erreurs passent aussi par des toasts. Le clic sur la timeline déplace
-la tête de lecture, et sur une I-frame bascule sa suppression.
+la tête de lecture, et sur une I-frame bascule sa suppression ; Maj+clic étend la
+sélection. ⌘C copie la sélection (Ctrl+C sous Windows), ⌘V la colle après la frame
+courante, N fois, avec ou sans ses I-frames : la vidéo s'allonge, et un trait vert
+marque le point de collage sur la timeline. Les frames qui jouent à une même position
+(copies d'une duplication, frames collées) se parcourent une à une avec ← et →.
 
 ### Sous-module DataGlitchCore
 

@@ -13,6 +13,15 @@ import {
 } from './api';
 import { formatBytes, formatCount, formatFps } from './format';
 import { Player } from './player';
+import {
+  clipIndex,
+  describeRange,
+  pastesAfter,
+  sourcesAt,
+  step,
+  type FrameRange,
+  type Place,
+} from './sequence';
 import { ViewWindow } from './view-window';
 
 /** Au-delà, la lecture se limite à une fenêtre autour de la tête de lecture (voir le serveur). */
@@ -51,6 +60,13 @@ export class Workspace {
 
   // ---------- timeline ----------
   readonly currentFrame = signal(0);
+  /**
+   * Rang, parmi les frames qui jouent à la frame courante (copies d'une
+   * duplication, frames collées après elle), de celle qu'on montre.
+   */
+  readonly currentSlot = signal(0);
+  /** L'autre bout de la sélection : un clic le ramène sur la frame visée, Maj+clic le laisse en place. */
+  readonly selectionAnchor = signal(0);
   /** Fenêtre visible de la timeline, une frame valant 1 / frameCount. */
   readonly view = signal(ViewWindow.full);
   /** Le clic droit inverse l'ordre des deux écrans. */
@@ -60,6 +76,13 @@ export class Workspace {
 
   // ---------- montage ----------
   readonly duplicateTimes = signal(8);
+
+  // ---------- copier-coller ----------
+  /** La plage copiée, dans la numérotation d'origine ; elle reste dans le front. */
+  readonly clipboard = signal<FrameRange | null>(null);
+  readonly pasteTimes = signal(1);
+  /** Laisse de côté les I-frames de la copie : seul le mouvement voyage. */
+  readonly pastePFramesOnly = signal(false);
 
   // ---------- destruction ----------
   readonly scope = signal<Scope>('All');
@@ -93,6 +116,47 @@ export class Workspace {
     const fps = this.state()?.fps ?? 0;
     return fps > 0 ? fps : 25;
   });
+  /** La sélection, bornes comprises : de l'ancre à la frame courante. */
+  readonly selection = computed<FrameRange>(() => {
+    const a = this.selectionAnchor();
+    const c = this.currentFrame();
+    return { first: Math.min(a, c), last: Math.max(a, c) };
+  });
+  readonly selectionInfo = computed(() => {
+    const s = this.state();
+    return s ? describeRange(s, this.selection()) : { count: 0, keyframes: 0 };
+  });
+  readonly clipboardInfo = computed(() => {
+    const s = this.state();
+    const c = this.clipboard();
+    return s && c ? describeRange(s, c) : null;
+  });
+  /** Frames qu'un collage ajouterait à la sortie, avec les réglages courants. */
+  readonly pasteTotal = computed(() => {
+    const info = this.clipboardInfo();
+    if (!info) return 0;
+    const perCopy = this.pastePFramesOnly() ? info.count - info.keyframes : info.count;
+    return perCopy * this.pasteTimes();
+  });
+
+  /** Les frames sources qui jouent à la frame courante, dans l'ordre. */
+  readonly sourcesHere = computed(() => {
+    const s = this.state();
+    return s ? sourcesAt(s, this.currentFrame()) : [];
+  });
+  /** Le rang montré, ramené dans les bornes : une édition peut retirer la frame qu'il désignait. */
+  readonly slot = computed(() =>
+    Math.min(this.currentSlot(), Math.max(0, this.sourcesHere().length - 1)),
+  );
+  /** La frame source du rang montré : pour une frame collée, celle d'où elle a été copiée. */
+  readonly shownSource = computed(() => this.sourcesHere()[this.slot()] ?? this.currentFrame());
+  /** Les collages qui jouent après la frame courante. */
+  readonly pastesHere = computed(() => {
+    const s = this.state();
+    return s ? pastesAfter(s, this.currentFrame()) : [];
+  });
+  readonly pastedHere = computed(() => this.pastesHere().reduce((n, p) => n + p.total, 0));
+
   /** La vidéo diffère de l'original : une édition de montage ou une passe de destruction. */
   readonly modified = computed(() => {
     const s = this.state();
@@ -108,18 +172,21 @@ export class Workspace {
     return `${formatCount(visible)} frame(s)`;
   });
 
-  /** L'image source à montrer : la frame courante, ou celle du clip pendant la lecture. */
+  /**
+   * L'image source à montrer : la frame du rang courant (pour une frame
+   * collée, celle d'où elle a été copiée), ou celle du clip pendant la lecture.
+   */
   readonly originalUrl = computed(() => {
     const s = this.state();
     if (!s) return null;
     const clip = this.player.clip();
     if (clip && this.player.playing())
       return this.api.clipImage(s.id, clip.origClip, 'orig', clip.mapped[this.player.pos()]);
-    return this.api.originalImage(s.id, this.currentFrame());
+    return this.api.originalImage(s.id, this.shownSource());
   });
 
   /**
-   * La même position dans le rendu moshé. Pour une frame supprimée, le serveur
+   * La même place dans le rendu moshé. Pour une frame supprimée, le serveur
    * rend la première frame survivante qui suit : c'est elle qui joue à cette
    * place, et elle qui porte la bavure.
    */
@@ -129,7 +196,7 @@ export class Workspace {
     const clip = this.player.clip();
     if (clip && this.player.playing())
       return this.api.clipImage(s.id, clip.moshClip, 'mosh', clip.start + this.player.pos());
-    return this.api.moshedImage(s.id, this.currentFrame(), s.hash);
+    return this.api.moshedImage(s.id, this.currentFrame(), s.hash, this.slot());
   });
 
   readonly destructionReadout = computed(() => {
@@ -150,8 +217,8 @@ export class Workspace {
   });
 
   constructor() {
-    // À la pause, la frame atteinte devient la frame courante
-    this.player.onPause = (frame) => this.currentFrame.set(frame);
+    // À la pause, la place atteinte devient la place courante
+    this.player.onPause = (place) => this.moveTo(place);
 
     // L'estimation suit la portée, l'opérateur, la taille de bloc et la frame
     // courante, un appel à la fois
@@ -201,7 +268,9 @@ export class Workspace {
       this.closePassToast();
       this.player.reset();
       this.state.set(state);
-      this.currentFrame.set(0);
+      this.moveTo({ frame: 0, slot: 0 });
+      // une plage d'une autre vidéo ne veut rien dire dans celle-ci
+      this.clipboard.set(null);
       this.view.set(ViewWindow.full);
       this.swapped.set(false);
       this.status.set('Prêt.');
@@ -216,11 +285,21 @@ export class Workspace {
 
   // ---------- timeline ----------
 
+  /** Déplace la tête de lecture ; la sélection se réduit à cette frame. */
   selectFrame(frame: number): void {
     const n = this.frameCount();
     if (n === 0) return;
     this.player.pause();
+    this.moveTo({ frame: Math.min(n - 1, Math.max(0, frame)), slot: 0 });
+  }
+
+  /** Maj+clic, Maj+← et Maj+→ : déplace la tête de lecture et étend la sélection jusqu'à elle. */
+  extendSelection(frame: number): void {
+    const n = this.frameCount();
+    if (n === 0) return;
+    this.player.pause();
     this.currentFrame.set(Math.min(n - 1, Math.max(0, frame)));
+    this.currentSlot.set(0);
   }
 
   /** Un clic sur la timeline : déplace la tête de lecture, et sur une I-frame bascule sa suppression. */
@@ -272,6 +351,59 @@ export class Workspace {
 
   async scriptStep(step: 'undo' | 'redo' | 'reset'): Promise<void> {
     await this.act((id) => this.api.scriptStep(id, step));
+  }
+
+  // ---------- copier-coller ----------
+
+  /** Copie la sélection. Rien ne part au serveur, et rien n'entre dans l'historique. */
+  copy(): void {
+    if (!this.state()) return;
+    const range = this.selection();
+    this.clipboard.set(range);
+    const { count } = this.selectionInfo();
+    this.status.set(
+      count === 1
+        ? `Frame ${formatCount(range.first)} copiée.`
+        : `${formatCount(count)} frames copiées, de ${formatCount(range.first)} à ${formatCount(range.last)}.`,
+    );
+  }
+
+  /** Colle la copie après la frame courante : la vidéo s'allonge d'autant. */
+  async paste(): Promise<void> {
+    const range = this.clipboard();
+    if (!this.state()) return;
+    if (!range) {
+      this.toast.show("Rien à coller : copie d'abord une frame ou une plage.", 'warning');
+      return;
+    }
+    if (this.pasteTotal() === 0) {
+      this.toast.show(
+        'Rien à coller : la copie ne contient que des I-frames, et « P-frames seulement » les écarte.',
+        'warning',
+      );
+      return;
+    }
+    const after = this.currentFrame();
+    const total = this.pasteTotal();
+    const result = await this.act((id) =>
+      this.api.paste(
+        id,
+        after,
+        range.first,
+        range.last - range.first + 1,
+        this.pasteTimes(),
+        this.pastePFramesOnly(),
+      ),
+    );
+    if (result?.changed)
+      this.status.set(
+        `${formatCount(total)} frame(s) collée(s) après la frame ${formatCount(after)}.`,
+      );
+  }
+
+  /** Retire tout ce qui est collé après la frame courante. */
+  async clearPastes(): Promise<void> {
+    await this.act((id) => this.api.clearPastes(id, this.currentFrame()));
   }
 
   // ---------- destruction ----------
@@ -329,8 +461,7 @@ export class Workspace {
     try {
       const clip = await this.api.playback(s.id, this.currentFrame());
       if (this.state()?.hash !== s.hash) return;
-      const from = clip.mapped.indexOf(this.currentFrame());
-      this.player.start(clip, from < 0 ? 0 : from);
+      this.player.start(clip, clipIndex(clip, { frame: this.currentFrame(), slot: this.slot() }));
     } catch (e) {
       this.fail(`Lecture impossible : ${message(e)}`);
     } finally {
@@ -338,10 +469,15 @@ export class Workspace {
     }
   }
 
-  /** ←/→ : image par image dans le clip en pause, sinon d'une frame à l'autre. */
+  /**
+   * ←/→ : image par image dans la sortie. Les frames qui jouent à une même
+   * position (copies d'une duplication, frames collées) passent une à une
+   * avant la frame suivante ; la tête de lecture reste sur leur position.
+   */
   stepFrame(delta: number): void {
-    if (this.player.playing()) return;
-    if (!this.player.step(delta)) this.selectFrame(this.currentFrame() + delta);
+    const s = this.state();
+    if (!s || this.player.playing()) return;
+    this.moveTo(step(s, { frame: this.currentFrame(), slot: this.slot() }, delta));
   }
 
   async exportFile(): Promise<void> {
@@ -364,6 +500,13 @@ export class Workspace {
   }
 
   // ---------- interne ----------
+
+  /** Une place sur la timeline devient la place courante ; la sélection s'y réduit. */
+  private moveTo(place: Place): void {
+    this.currentFrame.set(place.frame);
+    this.currentSlot.set(place.slot);
+    this.selectionAnchor.set(place.frame);
+  }
 
   /**
    * Une action sur la vidéo : l'état revient à jour, et un clip préparé devient

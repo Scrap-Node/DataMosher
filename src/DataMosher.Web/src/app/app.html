@@ -18,6 +18,24 @@
 
       <button scrap-button variant="ghost" size="s" [scrapMenuTrigger]="editMenu">Édition</button>
       <scrap-menu #editMenu label="Édition">
+        <button scrap-menu-item [disabled]="!ws.state()" (click)="ws.copy()">
+          Copier la sélection <kbd scrap-kbd>{{ keys.copy }}</kbd>
+        </button>
+        <button
+          scrap-menu-item
+          [disabled]="ws.pasteTotal() === 0 || ws.busy()"
+          (click)="ws.paste()"
+        >
+          Coller après la frame courante <kbd scrap-kbd>{{ keys.paste }}</kbd>
+        </button>
+        <button
+          scrap-menu-item
+          [disabled]="ws.pastesHere().length === 0 || ws.busy()"
+          (click)="ws.clearPastes()"
+        >
+          Retirer les collages de cette frame
+        </button>
+        <scrap-menu-separator />
         <button
           scrap-menu-item
           [disabled]="!ws.state()?.script.canUndo || ws.busy()"
@@ -97,7 +115,9 @@
     <span scrapStatusSpacer></span>
     @if (ws.state(); as state) {
       <span scrapStatusItem class="keys">
-        <kbd scrap-kbd>Espace</kbd> lecture <kbd scrap-kbd>Clic droit</kbd> inverser les écrans
+        <kbd scrap-kbd>Espace</kbd> lecture <kbd scrap-kbd>Maj</kbd>+clic sélection
+        <kbd scrap-kbd>{{ keys.copy }}</kbd> <kbd scrap-kbd>{{ keys.paste }}</kbd> copier-coller
+        <kbd scrap-kbd>Clic droit</kbd> inverser les écrans
       </span>
       <span scrapStatusItem>{{ ws.playbackReadout() }}</span>
       <span scrapStatusItem>{{ state.script.count }} édition(s) de montage</span>

@@ -16,6 +16,7 @@ function state(passes: number, edits = 0): MoshState {
     outputFrames: 4,
     frames: [1, 0, 0, 0],
     duplicates: {},
+    insertions: [],
     hash: `h${passes}-${edits}`,
     script: { count: edits, canUndo: edits > 0, canRedo: false },
     journal: { count: passes, canUndo: passes > 0, canRedo: false },
@@ -107,5 +108,79 @@ describe('Workspace, retours par toast', () => {
     expect(ws.modified()).toBe(true);
     ws.state.set(state(1, 0));
     expect(ws.modified()).toBe(true);
+  });
+});
+
+describe('Workspace, copier-coller', () => {
+  let ws: Workspace;
+  let toast: ScrapToast;
+  let api: { estimate: ReturnType<typeof vi.fn>; paste: ReturnType<typeof vi.fn> };
+
+  beforeEach(() => {
+    api = {
+      estimate: vi
+        .fn()
+        .mockResolvedValue({ regions: 1, bytes: 1, blocks: 1, effectiveBlockSize: 64 }),
+      paste: vi.fn(),
+    };
+    TestBed.configureTestingModule({ providers: [{ provide: DataMosherApi, useValue: api }] });
+    ws = TestBed.inject(Workspace);
+    toast = TestBed.inject(ScrapToast);
+    ws.state.set(state(0));
+  });
+
+  afterEach(() => toast.clear());
+
+  it("étend la sélection depuis l'ancre, et un clic simple la ramène à une frame", () => {
+    ws.selectFrame(3);
+    ws.extendSelection(1);
+    expect(ws.selection()).toEqual({ first: 1, last: 3 });
+    expect(ws.currentFrame()).toBe(1);
+
+    ws.selectFrame(2);
+    expect(ws.selection()).toEqual({ first: 2, last: 2 });
+  });
+
+  it('copie la sélection, puis la colle après la frame courante', async () => {
+    ws.selectFrame(1);
+    ws.extendSelection(3);
+    ws.copy();
+    expect(ws.clipboard()).toEqual({ first: 1, last: 3 });
+
+    ws.selectFrame(0);
+    ws.pasteTimes.set(2);
+    api.paste.mockResolvedValue(result(true, state(0, 1)));
+    await ws.paste();
+
+    expect(api.paste).toHaveBeenCalledWith('v1', 0, 1, 3, 2, false);
+    expect(ws.state()?.script.count).toBe(1);
+  });
+
+  it("prévient au lieu d'appeler le serveur quand il n'y a rien à coller", async () => {
+    await ws.paste();
+    expect(toast.items()[0].tone).toBe('warning');
+
+    // la copie ne contient que l'I-frame 0, que « P-frames seulement » écarte
+    ws.selectFrame(0);
+    ws.copy();
+    ws.pastePFramesOnly.set(true);
+    expect(ws.pasteTotal()).toBe(0);
+    await ws.paste();
+    expect(api.paste).not.toHaveBeenCalled();
+  });
+
+  it('parcourt les frames collées image par image, la tête restant sur leur point de collage', () => {
+    ws.state.set({
+      ...state(0, 1),
+      insertions: [{ after: 1, first: 2, count: 2, times: 1, pFramesOnly: false, total: 2 }],
+    });
+    ws.selectFrame(1);
+
+    ws.stepFrame(1);
+    expect([ws.currentFrame(), ws.slot(), ws.shownSource()]).toEqual([1, 1, 2]);
+    ws.stepFrame(1);
+    expect([ws.currentFrame(), ws.slot(), ws.shownSource()]).toEqual([1, 2, 3]);
+    ws.stepFrame(1);
+    expect([ws.currentFrame(), ws.slot()]).toEqual([2, 0]);
   });
 });

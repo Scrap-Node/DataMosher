@@ -13,7 +13,8 @@ public sealed record HistoryDto(int Count, bool CanUndo, bool CanRedo);
 /// L'état d'une vidéo, renvoyé après chaque action. <see cref="Frames"/> porte
 /// une valeur par frame, en drapeaux : 1 I-frame, 2 supprimée, 4 dupliquée,
 /// 8 touchée par une destruction d'octets. <see cref="Duplicates"/> donne le
-/// nombre de copies des frames dupliquées. <see cref="Hash"/> identifie l'état
+/// nombre de copies des frames dupliquées. <see cref="Insertions"/> liste les
+/// collages, dans l'ordre où ils jouent. <see cref="Hash"/> identifie l'état
 /// du rendu moshé : il sert de clé aux images.
 /// </summary>
 public sealed record MoshStateDto(
@@ -27,9 +28,18 @@ public sealed record MoshStateDto(
     int OutputFrames,
     int[] Frames,
     Dictionary<int, int> Duplicates,
+    InsertionDto[] Insertions,
     string Hash,
     HistoryDto Script,
     HistoryDto Journal);
+
+/// <summary>
+/// Un collage : les frames <c>[First, First + Count)</c>, collées
+/// <see cref="Times"/> fois après la frame <see cref="After"/>, sans leurs
+/// I-frames si <see cref="PFramesOnly"/>. <see cref="Total"/> est le nombre de
+/// frames qu'il ajoute à la sortie.
+/// </summary>
+public sealed record InsertionDto(int After, int First, int Count, int Times, bool PFramesOnly, int Total);
 
 /// <summary>Ce qu'une passe toucherait, pour l'annoncer avant de détruire.</summary>
 public sealed record EstimateDto(int Regions, long Bytes, int Blocks, int EffectiveBlockSize);
@@ -54,5 +64,10 @@ public sealed record ActionResult(bool Changed, MoshStateDto State);
 /// Un clip prêt à jouer : les images de la fenêtre [<see cref="Start"/>,
 /// <see cref="End"/>) du rendu moshé, et pour chacune la frame source
 /// correspondante (<see cref="Mapped"/>), dont on montre l'original en regard.
+/// <see cref="Positions"/> donne la frame d'origine à la place de laquelle,
+/// ou après laquelle, elle joue : là où se tient la tête de lecture, une frame
+/// collée jouant après son point de collage, pas là d'où elle a été copiée.
+/// <see cref="Slots"/> donne son rang parmi les frames qui jouent à cette position.
 /// </summary>
-public sealed record PlaybackDto(string OrigClip, string MoshClip, int Start, int End, int[] Mapped, double Fps);
+public sealed record PlaybackDto(
+    string OrigClip, string MoshClip, int Start, int End, int[] Mapped, int[] Positions, int[] Slots, double Fps);

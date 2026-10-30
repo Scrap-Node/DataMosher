@@ -1,5 +1,10 @@
+import { DOCUMENT } from '@angular/common';
 import { ChangeDetectionStrategy, Component, computed, inject } from '@angular/core';
 import {
+  formatShortcut,
+  isMacPlatform,
+  isTypingTarget,
+  matchesShortcut,
   ScrapButton,
   ScrapIcon,
   ScrapKbd,
@@ -59,6 +64,13 @@ import { Stage } from './stage/stage';
 })
 export class App {
   protected readonly ws = inject(Workspace);
+  private readonly document = inject(DOCUMENT);
+
+  /** ⌘C et ⌘V sur Mac, Ctrl+C et Ctrl+V ailleurs, tels que les menus les affichent. */
+  protected readonly keys = (() => {
+    const mac = isMacPlatform(this.document.defaultView);
+    return { copy: formatShortcut('mod+c', mac), paste: formatShortcut('mod+v', mac) };
+  })();
 
   protected readonly status = computed(() =>
     this.ws.importing()
@@ -83,7 +95,11 @@ export class App {
     if (file) void this.ws.import(file);
   }
 
-  /** Espace : lecture ou pause. ← et → : image par image. */
+  /**
+   * Espace : lecture ou pause. ← et → : image par image ; avec Maj, étend la
+   * sélection. ⌘C et ⌘V (Ctrl ailleurs) : copier la sélection, la coller
+   * après la frame courante.
+   */
   protected onKeydown(event: KeyboardEvent): void {
     if (!this.ws.state()) return;
     const t = event.target as HTMLElement | null;
@@ -94,6 +110,20 @@ export class App {
     )
       return;
     const typing = t instanceof HTMLInputElement && t.type !== 'checkbox';
+
+    // Le texte garde son copier-coller : dans un champ, ou quand du texte est sélectionné
+    if (matchesShortcut(event, 'mod+c')) {
+      if (isTypingTarget(t) || this.document.getSelection()?.toString()) return;
+      event.preventDefault();
+      this.ws.copy();
+      return;
+    }
+    if (matchesShortcut(event, 'mod+v')) {
+      if (isTypingTarget(t)) return;
+      event.preventDefault();
+      void this.ws.paste();
+      return;
+    }
 
     if (event.code === 'Space' || event.key === ' ') {
       if (typing && t.type !== 'range') return;
@@ -106,7 +136,9 @@ export class App {
       // clavier ne doit pas faire avancer la timeline
       if (typing || t instanceof HTMLButtonElement) return;
       event.preventDefault();
-      this.ws.stepFrame(event.key === 'ArrowLeft' ? -1 : 1);
+      const delta = event.key === 'ArrowLeft' ? -1 : 1;
+      if (event.shiftKey) this.ws.extendSelection(this.ws.currentFrame() + delta);
+      else this.ws.stepFrame(delta);
     }
   }
 }

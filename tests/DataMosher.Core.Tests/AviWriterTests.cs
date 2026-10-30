@@ -15,7 +15,7 @@ public class AviWriterTests
         var buffer = FileBuffer.FromBytes("fixture.avi", bytes);
         var originalFrames = AviIndex.Parse(buffer);
 
-        var output = AviWriter.Render(buffer, new MoshScript());
+        var output = AviWriter.Render(buffer, new SequenceScript());
 
         // Le conteneur reconstruit doit être ré-analysable par AviIndex lui-
         // même (preuve la plus forte que idx1/movi sont cohérents : Parse
@@ -33,8 +33,8 @@ public class AviWriterTests
     {
         var bytes = AviFixtures.Generate();
         var buffer = FileBuffer.FromBytes("fixture.avi", bytes);
-        var script = new MoshScript();
-        script.Apply(new DeleteFrame(5)); // I-frame
+        var script = new SequenceScript();
+        script.Apply(new DeleteUnit(5)); // I-frame
 
         var output = AviWriter.Render(buffer, script);
         var outputFrames = AviIndex.Parse(FileBuffer.FromBytes("out.avi", output));
@@ -54,8 +54,8 @@ public class AviWriterTests
     {
         var bytes = AviFixtures.Generate();
         var buffer = FileBuffer.FromBytes("fixture.avi", bytes);
-        var script = new MoshScript();
-        script.Apply(new DuplicateFrame(6, 20)); // P-frame, ×20 occurrences au total
+        var script = new SequenceScript();
+        script.Apply(new RepeatUnit(6, 20)); // P-frame, ×20 occurrences au total
 
         var output = AviWriter.Render(buffer, script);
         var outputFrames = AviIndex.Parse(FileBuffer.FromBytes("out.avi", output));
@@ -70,10 +70,10 @@ public class AviWriterTests
     {
         var bytes = AviFixtures.Generate(frameCount: 3, gopSize: 5);
         var buffer = FileBuffer.FromBytes("fixture.avi", bytes);
-        var script = new MoshScript();
-        script.Apply(new DeleteFrame(0));
-        script.Apply(new DeleteFrame(1));
-        script.Apply(new DeleteFrame(2));
+        var script = new SequenceScript();
+        script.Apply(new DeleteUnit(0));
+        script.Apply(new DeleteUnit(1));
+        script.Apply(new DeleteUnit(2));
 
         Assert.Throws<InvalidOperationException>(() => AviWriter.Render(buffer, script));
     }
@@ -84,7 +84,7 @@ public class AviWriterTests
         var bytes = AviFixtures.GenerateWithAudio();
         var buffer = FileBuffer.FromBytes("fixture.avi", bytes);
 
-        var ex = Assert.Throws<AviFormatException>(() => AviWriter.Render(buffer, new MoshScript()));
+        var ex = Assert.Throws<AviFormatException>(() => AviWriter.Render(buffer, new SequenceScript()));
         Assert.Contains("audio", ex.Message);
     }
 
@@ -93,8 +93,8 @@ public class AviWriterTests
     {
         var bytes = AviFixtures.Generate();
         var buffer = FileBuffer.FromBytes("fixture.avi", bytes);
-        var script = new MoshScript();
-        script.Apply(new DeleteFrame(19)); // dernière frame (P) : compte propre, 19 attendu
+        var script = new SequenceScript();
+        script.Apply(new DeleteUnit(19)); // dernière frame (P) : compte propre, 19 attendu
 
         var output = AviWriter.Render(buffer, script);
 
@@ -111,75 +111,79 @@ public class AviWriterTests
         Assert.Equal((uint)(output.Length - 8), riffSize);
     }
 
+    // ---- collages ----
+
     [Fact]
-    public void MapToOutputFrameNumbers_Reflects_Deletions_And_Duplications()
+    public void Render_After_Pasting_P_Frames_After_Another_I_Frame_Plays_Them_There_And_Decodes_Cleanly()
+    {
+        // LA technique de l'issue : des P-frames collées après une autre
+        // I-frame y transportent leur mouvement. Les P-frames 11..14 jouent
+        // après l'I-frame 0, sur une image qui n'est pas la leur.
+        var bytes = AviFixtures.Generate(frameCount: 20, gopSize: 5);
+        var buffer = FileBuffer.FromBytes("x.avi", bytes);
+        var frames = AviIndex.Parse(buffer);
+        var script = new SequenceScript();
+        script.Apply(new InsertUnits(0, 11, 4, 2, SkipKeyUnits: false)); // 11..14, deux fois
+
+        var output = AviWriter.Render(buffer, script);
+        var outputFrames = AviIndex.Parse(FileBuffer.FromBytes("out.avi", output));
+
+        Assert.Equal(20 + 4 * 2, outputFrames.Count);
+        // les chunks collés sont ceux des frames copiées, octet pour octet
+        for (int i = 0; i < 8; i++)
+            Assert.Equal(Payload(bytes, frames[11 + i % 4]), Payload(output, outputFrames[1 + i]));
+        Assert.Equal("", AviFixtures.DecodeErrors(output));
+    }
+
+    [Fact]
+    public void Render_After_Pasting_An_I_Frame_Keeps_It_A_Keyframe_And_Decodes_Cleanly()
+    {
+        // L'autre technique : une I-frame étrangère, collée avant des P-frames
+        // d'origine, reçoit leur mouvement.
+        var bytes = AviFixtures.Generate(frameCount: 20, gopSize: 5);
+        var buffer = FileBuffer.FromBytes("x.avi", bytes);
+        var script = new SequenceScript();
+        script.Apply(new InsertUnits(6, 15, 1, 1, SkipKeyUnits: false)); // l'I-frame 15, après la P-frame 6
+
+        var output = AviWriter.Render(buffer, script);
+        var outputFrames = AviIndex.Parse(FileBuffer.FromBytes("out.avi", output));
+
+        Assert.Equal(21, outputFrames.Count);
+        Assert.True(outputFrames[7].IsKeyframe); // AviIndex recroise idx1 et le VOP : l'index suit
+        Assert.Equal("", AviFixtures.DecodeErrors(output));
+    }
+
+    [Fact]
+    public void Render_Can_Paste_A_Range_Without_Its_I_Frames()
+    {
+        var bytes = AviFixtures.Generate(frameCount: 20, gopSize: 5);
+        var buffer = FileBuffer.FromBytes("x.avi", bytes);
+        var script = new SequenceScript();
+        script.Apply(new InsertUnits(19, 3, 9, 1, SkipKeyUnits: true)); // 3..11 sans les I-frames 5 et 10
+
+        var output = AviWriter.Render(buffer, script);
+        var outputFrames = AviIndex.Parse(FileBuffer.FromBytes("out.avi", output));
+
+        Assert.Equal(20 + 7, outputFrames.Count);
+        Assert.DoesNotContain(outputFrames.Skip(20), f => f.IsKeyframe);
+        Assert.Equal("", AviFixtures.DecodeErrors(output));
+    }
+
+    // ---- la séquence de sortie d'une vidéo ----
+
+    [Fact]
+    public void Expand_Treats_The_I_Frames_As_The_Key_Units()
     {
         var bytes = AviFixtures.Generate(frameCount: 6, gopSize: 5); // I,P,P,P,P,I
-        var buffer = FileBuffer.FromBytes("x.avi", bytes);
-        var frames = AviIndex.Parse(buffer);
-        var script = new MoshScript();
-        script.Apply(new DeleteFrame(1));
-        script.Apply(new DuplicateFrame(2, 3));
+        var frames = AviIndex.Parse(FileBuffer.FromBytes("x.avi", bytes));
+        var script = new SequenceScript();
+        script.Apply(new DeleteUnit(1));
+        script.Apply(new RepeatUnit(2, 3));
+        script.Apply(new InsertUnits(5, 3, 3, 1, SkipKeyUnits: true)); // 3,4 mais pas l'I-frame 5
 
-        var mapped = AviWriter.MapToOutputFrameNumbers(frames, script);
+        var output = MoshSequence.Expand(frames, script);
 
-        Assert.Equal([0, 2, 2, 2, 3, 4, 5], mapped);
-    }
-
-    [Fact]
-    public void MapToOutputFrameNumbers_On_An_Empty_Script_Is_The_Identity()
-    {
-        var bytes = AviFixtures.Generate(frameCount: 6, gopSize: 5);
-        var buffer = FileBuffer.FromBytes("x.avi", bytes);
-        var frames = AviIndex.Parse(buffer);
-
-        var mapped = AviWriter.MapToOutputFrameNumbers(frames, new MoshScript());
-
-        Assert.Equal(frames.Select(f => f.Number), mapped);
-    }
-
-    // ---- FindOutputIndex : quelle frame de sortie l'aperçu doit montrer ----
-
-    [Fact]
-    public void FindOutputIndex_On_A_Deleted_Frame_Points_At_The_Frame_That_Takes_Its_Place()
-    {
-        // LE bug qui faisait croire que le datamoshing ne s'appliquait pas :
-        // l'implémentation initiale renvoyait la frame PRÉCÉDENTE (ici 3, à
-        // l'indice 3), rigoureusement identique à l'originale puisque rien
-        // avant la suppression ne change — l'écran "Moshé" semblait donc
-        // inerte. Supprimer décale vers la gauche : ce qui joue à cette
-        // position est la frame suivante SURVIVANTE, celle qui porte la
-        // bavure.
-        IReadOnlyList<int> mapped = [0, 1, 2, 3, 5, 6, 7]; // frame 4 supprimée
-
-        int index = AviWriter.FindOutputIndex(mapped, 4);
-
-        Assert.Equal(4, index);
-        Assert.Equal(5, mapped[index]); // la frame bavée, pas la frame 3 intacte
-    }
-
-    [Fact]
-    public void FindOutputIndex_On_A_Surviving_Frame_Points_At_Its_Own_First_Copy()
-    {
-        IReadOnlyList<int> mapped = [0, 1, 2, 2, 2, 3, 4]; // frame 2 dupliquée ×3
-
-        Assert.Equal(1, AviWriter.FindOutputIndex(mapped, 1));
-        Assert.Equal(2, AviWriter.FindOutputIndex(mapped, 2)); // PREMIÈRE copie
-        Assert.Equal(5, AviWriter.FindOutputIndex(mapped, 3));
-    }
-
-    [Fact]
-    public void FindOutputIndex_Clamps_When_Everything_After_Is_Deleted()
-    {
-        IReadOnlyList<int> mapped = [0, 1, 2]; // frames 3+ toutes supprimées
-
-        Assert.Equal(2, AviWriter.FindOutputIndex(mapped, 7));
-    }
-
-    [Fact]
-    public void FindOutputIndex_On_An_Empty_Output_Reports_Nothing_To_Show()
-    {
-        Assert.Equal(-1, AviWriter.FindOutputIndex([], 0));
+        Assert.Equal([0, 2, 2, 2, 3, 4, 5, 3, 4], output.Slots.Select(s => s.Source));
     }
 
     [Fact]
@@ -188,22 +192,25 @@ public class AviWriterTests
         // L'oracle de bout en bout, en octets réels plutôt qu'en indices : la
         // frame que l'aperçu choisit d'afficher pour une I-frame supprimée
         // doit être BIT-À-BIT DIFFÉRENTE de celle que le même fichier non
-        // édité montrait au même endroit. Avec l'ancienne sélection, ces deux
-        // payloads étaient identiques — le test échouerait.
+        // édité montrait au même endroit. Avec la sélection initiale (la
+        // frame d'avant), ces deux payloads étaient identiques.
         var bytes = AviFixtures.Generate(frameCount: 20, gopSize: 5);
         var buffer = FileBuffer.FromBytes("x.avi", bytes);
         var frames = AviIndex.Parse(buffer);
 
-        var script = new MoshScript();
-        script.Apply(new DeleteFrame(10)); // une I-frame
+        var script = new SequenceScript();
+        script.Apply(new DeleteUnit(10)); // une I-frame
 
-        var mapped = AviWriter.MapToOutputFrameNumbers(frames, script);
-        int index = AviWriter.FindOutputIndex(mapped, 10);
+        var output = MoshSequence.Expand(frames, script);
+        int index = output.FindSlot(10);
 
-        var untouched = AviWriter.MapToOutputFrameNumbers(frames, new MoshScript());
-        Assert.NotEqual(untouched[index], mapped[index]);
-        Assert.Equal(11, mapped[index]); // la frame d'après, décodée sur une référence devenue fausse
+        var untouched = MoshSequence.Expand(frames, new SequenceScript());
+        Assert.NotEqual(untouched.Slots[index].Source, output.Slots[index].Source);
+        Assert.Equal(11, output.Slots[index].Source); // la frame d'après, décodée sur une référence devenue fausse
     }
+
+    private static byte[] Payload(byte[] file, VideoFrame frame) =>
+        file.AsSpan(frame.PayloadStart, frame.Length).ToArray();
 
     private static string ReadFourCc(byte[] data, int pos) =>
         System.Text.Encoding.ASCII.GetString(data, pos, 4);

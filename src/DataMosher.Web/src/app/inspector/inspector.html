@@ -58,6 +58,12 @@
           >Frame courante <small>{{ frameLabel() }}</small></span
         >
         <p class="note">{{ frameType() }}</p>
+        @if (slotLabel(); as label) {
+          <p class="note">{{ label }}</p>
+        }
+        @if (selectionLabel(); as label) {
+          <p class="note">{{ label }}</p>
+        }
       </div>
 
       @if (ws.isKeyframe()) {
@@ -96,8 +102,58 @@
 
       <p class="note">
         Clic sur la timeline&nbsp;: déplace la tête de lecture. Clic sur une I-frame (cuivre)&nbsp;:
-        bascule sa suppression. Molette pour zoomer, <kbd scrap-kbd>Maj</kbd> et molette pour
-        défiler.
+        bascule sa suppression. <kbd scrap-kbd>Maj</kbd> et clic&nbsp;: étend la sélection. Molette
+        pour zoomer, <kbd scrap-kbd>Maj</kbd> et molette pour défiler.
+      </p>
+    </details>
+
+    <details scrap-disclosure summary="Copier-coller" [open]="true">
+      <div class="field">
+        <span class="field__label">Presse-papiers</span>
+        <p class="note">{{ clipboardLabel() }}</p>
+      </div>
+
+      <div class="row">
+        <button scrap-button variant="secondary" (click)="ws.copy()">
+          <scrap-icon name="copy" [size]="16" /> Copier la sélection
+        </button>
+        <button scrap-button [disabled]="ws.pasteTotal() === 0 || ws.busy()" (click)="ws.paste()">
+          <scrap-icon name="layers" [size]="16" /> Coller
+        </button>
+      </div>
+
+      <scrap-slider
+        label="Copies collées"
+        showValue
+        [min]="1"
+        [max]="40"
+        [format]="times"
+        [(value)]="ws.pasteTimes"
+      />
+      <label scrapChoice>
+        <input
+          type="checkbox"
+          scrapSwitch
+          [checked]="ws.pastePFramesOnly()"
+          (change)="ws.pastePFramesOnly.set(checked($event))"
+        />
+        P-frames seulement
+      </label>
+      @if (pasteReadout(); as readout) {
+        <p class="note">{{ readout }}</p>
+      }
+
+      @if (ws.pastesHere().length > 0) {
+        <p class="note">{{ pastesHereLabel() }}</p>
+        <button scrap-button variant="ghost" [disabled]="ws.busy()" (click)="ws.clearPastes()">
+          <scrap-icon name="restore" [size]="16" /> Retirer les collages de cette frame
+        </button>
+      }
+
+      <p class="note">
+        Coller insère après la frame courante&nbsp;: la vidéo s'allonge. Des P-frames collées après
+        une autre I-frame y transportent leur mouvement&nbsp;; une I-frame collée avant des P-frames
+        reçoit le leur. «&nbsp;P-frames seulement&nbsp;» écarte les I-frames de la copie.
       </p>
     </details>
 
