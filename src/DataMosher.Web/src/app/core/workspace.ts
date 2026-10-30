@@ -54,6 +54,8 @@ export class Workspace {
   readonly busy = signal(false);
 
   // ---------- export ----------
+  /** L'application native exporte par « Enregistrer sous » ; le web, par téléchargement. */
+  readonly saveDialog = signal(false);
   /** L'export en cours, avec sa progression ; null quand il n'y en a pas. */
   readonly exportJob = signal<ExportJob | null>(null);
 
@@ -179,6 +181,11 @@ export class Workspace {
   }
 
   async init(): Promise<void> {
+    // sans réponse, on reste sur le téléchargement, qui marche partout où il y a un navigateur
+    void this.api.host().then(
+      (host) => this.saveDialog.set(host.saveDialog),
+      () => undefined,
+    );
     try {
       const limits = await this.api.limits();
       this.limits.set(limits);
@@ -353,16 +360,17 @@ export class Workspace {
   }
 
   /**
-   * Exporte l'état courant : l'export fini se télécharge depuis son adresse,
-   * sans Blob. Le MP4 s'encode en arrière-plan : on suit sa progression
-   * jusqu'au bout.
+   * Exporte l'état courant. Dans l'application native, « Enregistrer sous » :
+   * le serveur écrit le fichier là où l'utilisateur l'a choisi. Dans un
+   * navigateur, l'export fini se télécharge depuis son adresse, sans Blob. Le
+   * MP4 s'encode en arrière-plan : on suit sa progression jusqu'au bout.
    */
   async exportFile(format: ExportFormat = 'mp4'): Promise<void> {
     const s = this.state();
     if (!s || this.exportJob()) return;
     let jobId: string | null = null;
     try {
-      const { job } = await this.api.startExport(s.id, format);
+      const { job } = await this.api.startExport(s.id, format, this.saveDialog());
       if (!job) return;
       jobId = job.id;
       this.exportJob.set(job);

@@ -83,6 +83,11 @@ export interface Clip {
  */
 export type ExportFormat = 'mp4' | 'avi';
 
+/** Ce que sait faire l'hôte : l'application native a un « Enregistrer sous ». */
+export interface HostInfo {
+  saveDialog: boolean;
+}
+
 /** Un export et où il en est. */
 export interface ExportJob {
   id: string;
@@ -181,9 +186,17 @@ export class DataMosherApi {
     return `/api/videos/${id}/playback/${clip}/${kind}/${index}.jpg`;
   }
 
-  /** Lance un export ; il se télécharge une fois fini, depuis `exportFileUrl`. */
-  startExport(id: string, format: ExportFormat): Promise<{ job: ExportJob | null }> {
-    return this.post(`/api/videos/${id}/exports?format=${format}`);
+  host(): Promise<HostInfo> {
+    return this.json('/api/host');
+  }
+
+  /**
+   * Lance un export. Avec `save`, dans l'application native, le serveur ouvre
+   * « Enregistrer sous » et écrit lui-même le fichier ; `job` est null si
+   * l'utilisateur a annulé le dialogue.
+   */
+  startExport(id: string, format: ExportFormat, save: boolean): Promise<{ job: ExportJob | null }> {
+    return this.post(`/api/videos/${id}/exports?format=${format}&save=${save}`);
   }
 
   exportJob(id: string, job: string): Promise<ExportJob> {

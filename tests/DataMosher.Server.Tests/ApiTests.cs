@@ -235,6 +235,22 @@ public sealed class ApiTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Host_HasNoSaveDialogOnTheWeb()
+    {
+        var host = await _client.GetFromJsonAsync<HostDto>("/api/host", Json);
+        Assert.False(host!.SaveDialog);
+    }
+
+    [Fact]
+    public async Task SaveAs_IsUnavailableOnTheWeb()
+    {
+        var state = await ImportAsync(gop: 10);
+        var response = await _client.PostAsync($"/api/videos/{state.Id}/exports?format=avi&save=true", null);
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        Assert.Contains("application", await DetailAsync(response));
+    }
+
+    [Fact]
     public async Task Delete_ForgetsTheVideoAndItsFolder()
     {
         var state = await ImportAsync(gop: 10);

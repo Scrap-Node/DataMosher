@@ -32,6 +32,7 @@ internal static class DataMosherApi
         var api = app.MapGroup("/api");
 
         api.MapGet("/limits", () => new LimitsDto(DefaultMaxMb, MaxMbCeiling, MaxUploadMb, DefaultGop));
+        api.MapGet("/host", ([FromServices] ISaveFileDialog? dialog) => new HostDto(dialog is not null));
 
         api.MapPost("/videos", ImportAsync)
             .WithMetadata(new RequestSizeLimitAttribute(MaxUploadMb * Mb + 1024 * 1024));
@@ -317,19 +318,33 @@ internal static class DataMosherApi
     }
 
     /// <summary>
-    /// Lance un export. <c>format</c> : <c>mp4</c> ou <c>avi</c>. L'export se
-    /// télécharge une fois fini, depuis <see cref="ExportDownload"/>.
+    /// Lance un export. <c>format</c> : <c>mp4</c> ou <c>avi</c>. Avec
+    /// <c>save=true</c>, dans l'application native, le serveur demande d'abord
+    /// où enregistrer, hors du verrou pour ne pas bloquer la vidéo pendant que
+    /// l'utilisateur choisit, puis écrit lui-même le fichier. Sinon, l'export
+    /// se télécharge une fois fini, depuis <see cref="ExportDownload"/>.
     /// </summary>
-    private static async Task<IResult> StartExportAsync(string id, string? format, MoshSessionStore store, CancellationToken ct)
+    private static async Task<IResult> StartExportAsync(
+        string id, string? format, bool? save, MoshSessionStore store, [FromServices] ISaveFileDialog? dialog, CancellationToken ct)
     {
-        if (store.Get(id) is null) return Gone();
+        if (store.Get(id) is not { } s) return Gone();
         if (!TryParseExport(format, out var kind)) return UnknownExport(format);
+
+        string? savePath = null;
+        if (save == true)
+        {
+            if (dialog is null) return NoSaveDialog();
+            var type = kind == ExportFormat.Mp4 ? new SaveFileType("Vidéo MP4", ".mp4") : new SaveFileType("Vidéo AVI", ".avi");
+            string? chosen = await dialog.AskAsync(MoshSession.ExportName(s.FileName, kind), type, ct);
+            if (chosen is null) return Results.Ok(new ExportStartDto(null));
+            savePath = type.Complete(chosen);
+        }
 
         return await WithSessionAsync(id, store, ct, async session =>
         {
             try
             {
-                var job = await session.StartExportAsync(kind, savePath: null, ct);
+                var job = await session.StartExportAsync(kind, savePath, ct);
                 return Results.Ok(new ExportStartDto(job.ToDto()));
             }
             catch (InvalidOperationException ex)
@@ -407,6 +422,12 @@ internal static class DataMosherApi
             detail: $"Format d'export inconnu : « {format} ». Formats possibles : mp4, avi.",
             statusCode: StatusCodes.Status400BadRequest,
             title: "Export refusé");
+
+    private static IResult NoSaveDialog() =>
+        Results.Problem(
+            detail: "« Enregistrer sous » n'existe que dans l'application : la version web télécharge l'export.",
+            statusCode: StatusCodes.Status404NotFound,
+            title: "Indisponible");
 
     private static IResult ExportGone() =>
         Results.Problem(

@@ -57,6 +57,9 @@ public sealed record ActionResult(bool Changed, MoshStateDto State);
 /// </summary>
 public sealed record PlaybackDto(string OrigClip, string MoshClip, int Start, int End, int[] Mapped, double Fps);
 
+/// <summary>Ce que sait faire l'hôte : l'application native a un « Enregistrer sous ».</summary>
+public sealed record HostDto(bool SaveDialog);
+
 /// <summary>
 /// Un export et où il en est. <see cref="Path"/> : là où il a été enregistré,
 /// dans l'application native ; null quand le navigateur doit le télécharger.

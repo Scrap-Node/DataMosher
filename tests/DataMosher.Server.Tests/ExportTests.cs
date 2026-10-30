@@ -13,8 +13,9 @@ using Microsoft.Extensions.DependencyInjection;
 namespace DataMosher.Server.Tests;
 
 /// <summary>
-/// Les exports, suivis comme le front les suit : lancés, interrogés jusqu'au
-/// bout, puis téléchargés. Le MP4 passe par le ffmpeg du PATH.
+/// Les exports, comme dans l'application native : un dialogue de test répond
+/// à « Enregistrer sous » (<c>save=true</c>). Sans <c>save</c>, l'export se
+/// télécharge, comme sur le web. Le MP4 passe par le ffmpeg du PATH.
 /// </summary>
 public sealed class ExportTests : IAsyncLifetime
 {
@@ -23,6 +24,8 @@ public sealed class ExportTests : IAsyncLifetime
         Converters = { new JsonStringEnumConverter() },
     };
 
+    private readonly FakeDialog _dialog = new();
+    private readonly string _dir = Directory.CreateTempSubdirectory("datamosher-save-").FullName;
     private WebApplication _app = null!;
     private HttpClient _client = null!;
 
@@ -31,15 +34,27 @@ public sealed class ExportTests : IAsyncLifetime
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
         builder.AddDataMosher();
+        builder.Services.AddSingleton<ISaveFileDialog>(_dialog);
         _app = builder.Build();
         _app.MapDataMosherApi();
         await _app.StartAsync();
         _client = _app.GetTestClient();
     }
 
-    public async Task DisposeAsync() => await _app.DisposeAsync();
+    public async Task DisposeAsync()
+    {
+        await _app.DisposeAsync();
+        Directory.Delete(_dir, recursive: true);
+    }
 
     private MoshSessionStore Store => _app.Services.GetRequiredService<MoshSessionStore>();
+
+    [Fact]
+    public async Task Host_SaysTheNativeAppHasASaveDialog()
+    {
+        var host = await _client.GetFromJsonAsync<HostDto>("/api/host", Json);
+        Assert.True(host!.SaveDialog);
+    }
 
     // ---------- MP4 ----------
 
@@ -77,6 +92,85 @@ public sealed class ExportTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Mp4_IsSavedWhereTheUserChose_WithoutLeavingATemporary()
+    {
+        string id = await ImportAsync();
+        _dialog.Answer = Path.Combine(_dir, "mon mosh");
+
+        var job = (await StartAsync(id, "mp4", save: true)).Job!;
+        job = await WaitAsync(id, job.Id);
+
+        string expected = Path.Combine(_dir, "mon mosh.mp4");
+        Assert.Equal(ExportState.Done, job.State);
+        Assert.Equal(expected, job.Path);
+        Assert.Equal("mon mosh.mp4", job.FileName);
+        Assert.Equal("essai-moshed.mp4", _dialog.SuggestedName);
+        Assert.Equal([expected], Directory.GetFiles(_dir));
+        Assert.Equal("ftyp", Encoding.ASCII.GetString(File.ReadAllBytes(expected).AsSpan(4, 4)));
+        // rien à télécharger : le fichier est déjà là où il doit être
+        Assert.Equal(HttpStatusCode.NotFound, (await _client.GetAsync($"/api/videos/{id}/exports/{job.Id}/file")).StatusCode);
+    }
+
+    [Fact]
+    public async Task Mp4_CancelledLeavesNothingBehind()
+    {
+        string id = await ImportAsync();
+        _dialog.Answer = Path.Combine(_dir, "annule.mp4");
+
+        var job = (await StartAsync(id, "mp4", save: true)).Job!;
+        Assert.Equal(HttpStatusCode.NoContent, (await _client.DeleteAsync($"/api/videos/{id}/exports/{job.Id}")).StatusCode);
+
+        Assert.Equal(HttpStatusCode.NotFound, (await _client.GetAsync($"/api/videos/{id}/exports/{job.Id}")).StatusCode);
+        // le temps que ffmpeg soit arrêté et le temporaire supprimé
+        for (int i = 0; i < 50 && Directory.GetFiles(_dir, "*", SearchOption.AllDirectories).Length > 0; i++)
+            await Task.Delay(100);
+        Assert.Empty(Directory.GetFiles(_dir, "*", SearchOption.AllDirectories));
+    }
+
+    // ---------- AVI ----------
+
+    [Fact]
+    public async Task Avi_IsSavedRightAway_AsTheMoshedRender()
+    {
+        string id = await ImportAsync();
+        await _client.PostAsync($"/api/videos/{id}/frames/10/delete", null);
+        _dialog.Answer = Path.Combine(_dir, "brut");
+
+        var job = (await StartAsync(id, "avi", save: true)).Job!;
+
+        string expected = Path.Combine(_dir, "brut.avi");
+        Assert.Equal(ExportState.Done, job.State);
+        Assert.Equal(expected, job.Path);
+        Assert.Equal(".avi", _dialog.Type?.Extension);
+        var session = Store.Get(id)!;
+        Assert.Equal(AviWriter.Render(session.Buffer, session.Script), File.ReadAllBytes(expected));
+    }
+
+    [Fact]
+    public async Task SaveAs_CancelledStartsNothing()
+    {
+        string id = await ImportAsync();
+        _dialog.Answer = null;
+
+        var start = await StartAsync(id, "avi", save: true);
+
+        Assert.Null(start.Job);
+        Assert.Empty(Directory.GetFiles(_dir));
+    }
+
+    [Fact]
+    public async Task SaveAs_SaysWhyTheFileCouldNotBeWritten()
+    {
+        string id = await ImportAsync();
+        _dialog.Answer = Path.Combine(_dir, "dossier-absent", "brut.avi");
+
+        var job = (await StartAsync(id, "avi", save: true)).Job!;
+
+        Assert.Equal(ExportState.Failed, job.State);
+        Assert.StartsWith("Enregistrement impossible", job.Error);
+    }
+
+    [Fact]
     public async Task ANewExportReplacesThePreviousOne()
     {
         string id = await ImportAsync();
@@ -100,9 +194,9 @@ public sealed class ExportTests : IAsyncLifetime
         return (await response.Content.ReadFromJsonAsync<MoshStateDto>(Json))!.Id;
     }
 
-    private async Task<ExportStartDto> StartAsync(string id, string format)
+    private async Task<ExportStartDto> StartAsync(string id, string format, bool save = false)
     {
-        var response = await _client.PostAsync($"/api/videos/{id}/exports?format={format}", null);
+        var response = await _client.PostAsync($"/api/videos/{id}/exports?format={format}&save={(save ? "true" : "false")}", null);
         response.EnsureSuccessStatusCode();
         return (await response.Content.ReadFromJsonAsync<ExportStartDto>(Json))!;
     }
@@ -117,5 +211,19 @@ public sealed class ExportTests : IAsyncLifetime
             await Task.Delay(100);
         }
         throw new TimeoutException("L'export tourne encore au bout de 30 s.");
+    }
+
+    private sealed class FakeDialog : ISaveFileDialog
+    {
+        public string? Answer { get; set; }
+        public string? SuggestedName { get; private set; }
+        public SaveFileType? Type { get; private set; }
+
+        public Task<string?> AskAsync(string suggestedName, SaveFileType type, CancellationToken ct)
+        {
+            SuggestedName = suggestedName;
+            Type = type;
+            return Task.FromResult(Answer);
+        }
     }
 }

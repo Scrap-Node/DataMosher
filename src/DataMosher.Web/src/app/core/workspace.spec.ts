@@ -169,7 +169,7 @@ describe('Workspace, export', () => {
     await vi.waitFor(() => expect(ws.exportJob()?.progress).toBe(0.5));
     await running;
 
-    expect(api.startExport).toHaveBeenCalledWith('v1', 'mp4');
+    expect(api.startExport).toHaveBeenCalledWith('v1', 'mp4', false);
     expect(click).toHaveBeenCalledOnce();
     expect((click.mock.contexts[0] as HTMLAnchorElement).href).toContain(
       '/api/videos/v1/exports/j1/file',
@@ -207,5 +207,26 @@ describe('Workspace, export', () => {
     expect(messages()).toEqual([
       ['danger', "Export impossible : Aucun encodeur n'a pu produire le MP4."],
     ]);
+  });
+
+  it("dans l'application native, dit où l'export est enregistré", async () => {
+    ws.saveDialog.set(true);
+    api.startExport.mockResolvedValue({
+      job: job({ format: 'Avi', state: 'Done', path: '/Users/moi/clip-moshed.avi' }),
+    });
+
+    await ws.exportFile('avi');
+
+    expect(api.startExport).toHaveBeenCalledWith('v1', 'avi', true);
+    expect(click).not.toHaveBeenCalled();
+    expect(messages()).toEqual([['success', 'Exporté : /Users/moi/clip-moshed.avi']]);
+  });
+
+  it('ne dit rien quand « Enregistrer sous » est refermé', async () => {
+    ws.saveDialog.set(true);
+    api.startExport.mockResolvedValue({ job: null });
+    await ws.exportFile('avi');
+    expect(messages()).toEqual([]);
+    expect(ws.exportJob()).toBeNull();
   });
 });
