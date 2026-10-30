@@ -9,8 +9,12 @@
 # dans ce dossier. DataMosher n'a besoin QUE du décodage natif (h264, hevc,
 # vp8/vp9, mjpeg... tous intégrés à libavcodec, aucune bibliothèque externe
 # requise) et de l'encodeur mpeg4 natif (XVID) — jamais de libx264/libx265,
-# qui forceraient une build GPL rien que pour l'encodage h264 haute qualité,
-# dont ce projet n'a pas l'usage.
+# qui forceraient une build GPL.
+#
+# L'export MP4 encode en H.264 avec l'encodeur de l'OS, sans rien embarquer :
+# VideoToolbox sur macOS (activé ci-dessous : --disable-autodetect l'écarte
+# sinon), Media Foundation sous Windows (h264_mf, déjà dans les builds
+# BtbN). Un framework système ne change pas la licence : toujours LGPL.
 #
 #   osx-arm64   : compilé depuis les sources officielles ffmpeg.org, avec
 #                 les mêmes options que ci-dessous — reproductible, aucune
@@ -41,11 +45,14 @@ fetch_osx_arm64() {
     dist="$workdir/dist"
 
     echo "== osx-arm64 : configure (LGPL only, --disable-autodetect pour rester portable) =="
+    # --enable-videotoolbox : h264_videotoolbox pour l'export MP4. Il ne lie
+    # que des frameworks présents sur tout macOS, donc reste portable.
     (cd "$src" && ./configure \
         --prefix="$dist" \
         --disable-shared --enable-static \
         --disable-doc --disable-ffplay --disable-debug \
         --disable-autodetect \
+        --enable-videotoolbox \
         --arch=arm64 --enable-neon)
     # "License: LGPL version 2.1 or later" doit apparaître dans le résumé de
     # configure ci-dessus — c'est le garde-fou : si un jour ce script gagne
