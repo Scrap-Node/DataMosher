@@ -18,6 +18,13 @@ tous intégrés à `libavcodec`, sans bibliothèque externe) et de l'encodeur
 forceraient une build GPL. Voir [`LICENSE-LGPLv3.txt`](LICENSE-LGPLv3.txt)
 (présent après le premier `fetch-ffmpeg.sh`).
 
+L'export MP4 encode en H.264 avec l'encodeur de l'OS, sans rien embarquer de plus :
+`h264_videotoolbox` sur macOS (`--enable-videotoolbox`, que `--disable-autodetect`
+écarterait sinon) et `h264_mf` sous Windows, déjà dans les builds BtbN. Les
+frameworks système ne changent pas la licence. Un binaire osx-arm64 compilé avant
+cette option n'a pas VideoToolbox : l'export se rabat alors sur le MPEG-4, et le
+test `EmbeddedFfmpeg_EncodesTheMp4` le signale. Relancer `fetch-ffmpeg.sh osx-arm64`.
+
 | RID | Source | Statut |
 |---|---|---|
 | `osx-arm64` | Compilé depuis les sources officielles ffmpeg.org | ✅ Couvert |
