@@ -16,56 +16,81 @@
 # sinon), Media Foundation sous Windows (h264_mf, déjà dans les builds
 # BtbN). Un framework système ne change pas la licence : toujours LGPL.
 #
-#   osx-arm64   : compilé depuis les sources officielles ffmpeg.org, avec
-#                 les mêmes options que ci-dessous — reproductible, aucune
-#                 dépendance à un tiers pour la licence.
+#   osx-arm64, osx-x64 : compilés depuis les sources officielles ffmpeg.org,
+#                 avec les mêmes options que ci-dessous — reproductible,
+#                 aucune dépendance à un tiers pour la licence. Les deux se
+#                 compilent depuis n'importe quel Mac : la chaîne d'Apple
+#                 cross-compile vers l'autre architecture (-arch). osx-x64
+#                 demande nasm sur le PATH (brew install nasm) pour
+#                 l'assembleur x86.
 #   win-x64, win-arm64 : téléchargés depuis BtbN/FFmpeg-Builds (GitHub), qui
 #                 publie explicitement des variantes "-lgpl-" avec les
 #                 options de configure dans leurs workflows CI publics
 #                 (auditable, largement utilisé pour cet usage précis).
-#   osx-x64     : PAS ENCORE COUVERT — nécessite soit une machine Intel, soit
-#                 une cross-compilation (osxcross) ou un runner CI macOS x64
-#                 dédié, aucun des deux disponible dans cet environnement.
-#                 À faire avant la release (Task #8) si le support Intel Mac
-#                 est requis.
 set -eu
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 FFMPEG_VERSION="8.1"
 
+# Version de macOS minimale visée : celle du runtime .NET 9 que l'app embarque
+# (ses dylib sont compilées pour macOS 12.0). Sans elle, clang vise la version
+# du Mac qui compile, et ffmpeg ne tournerait sur aucun macOS plus ancien.
+MACOS_MIN="12.0"
+
 # ---------------------------------------------------------------------------
-# macOS arm64 : compilation depuis les sources
+# macOS arm64 / x64 : compilation depuis les sources
 # ---------------------------------------------------------------------------
-fetch_osx_arm64() {
+fetch_macos() {
+    rid=$1        # osx-arm64 | osx-x64
+    arch=$2       # arm64 | x86_64 (nommage Apple)
     workdir=$(mktemp -d)
-    echo "== osx-arm64 : téléchargement des sources ffmpeg $FFMPEG_VERSION =="
+    echo "== $rid : téléchargement des sources ffmpeg $FFMPEG_VERSION =="
     curl -sL -o "$workdir/ffmpeg.tar.xz" "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz"
     tar xf "$workdir/ffmpeg.tar.xz" -C "$workdir"
     src="$workdir/ffmpeg-$FFMPEG_VERSION"
     dist="$workdir/dist"
 
-    echo "== osx-arm64 : configure (LGPL only, --disable-autodetect pour rester portable) =="
+    flags="-arch $arch -mmacosx-version-min=$MACOS_MIN"
+    case "$arch" in
+        arm64) arch_opts="--arch=arm64 --enable-neon" ;;
+        x86_64)
+            arch_opts="--arch=x86_64"
+            if ! command -v nasm >/dev/null 2>&1; then
+                echo "$rid : nasm introuvable sur le PATH (brew install nasm)" >&2
+                exit 1
+            fi
+            ;;
+    esac
+    # Depuis un Mac de l'autre architecture, configure ne peut pas exécuter
+    # ses programmes de test : il faut le lui dire.
+    if [ "$(uname -m)" != "$arch" ]; then
+        arch_opts="$arch_opts --enable-cross-compile --target-os=darwin"
+    fi
+
+    echo "== $rid : configure (LGPL only, --disable-autodetect pour rester portable) =="
     # --enable-videotoolbox : h264_videotoolbox pour l'export MP4. Il ne lie
     # que des frameworks présents sur tout macOS, donc reste portable.
+    # shellcheck disable=SC2086 # arch_opts : plusieurs options, à découper
     (cd "$src" && ./configure \
         --prefix="$dist" \
         --disable-shared --enable-static \
         --disable-doc --disable-ffplay --disable-debug \
         --disable-autodetect \
         --enable-videotoolbox \
-        --arch=arm64 --enable-neon)
+        --extra-cflags="$flags" --extra-ldflags="$flags" \
+        $arch_opts)
     # "License: LGPL version 2.1 or later" doit apparaître dans le résumé de
     # configure ci-dessus — c'est le garde-fou : si un jour ce script gagne
     # un --enable-xxx qui bascule en GPL, ce message change et doit alerter.
 
-    echo "== osx-arm64 : compilation =="
+    echo "== $rid : compilation =="
     (cd "$src" && make -j"$(sysctl -n hw.ncpu 2>/dev/null || echo 4)")
 
-    mkdir -p "$HERE/osx-arm64"
-    cp "$src/ffmpeg" "$src/ffprobe" "$HERE/osx-arm64/"
-    chmod +x "$HERE/osx-arm64/ffmpeg" "$HERE/osx-arm64/ffprobe"
+    mkdir -p "$HERE/$rid"
+    cp "$src/ffmpeg" "$src/ffprobe" "$HERE/$rid/"
+    chmod +x "$HERE/$rid/ffmpeg" "$HERE/$rid/ffprobe"
     rm -rf "$workdir"
-    echo "== osx-arm64 : OK -> $HERE/osx-arm64/ =="
+    echo "== $rid : OK -> $HERE/$rid/ =="
 }
 
 # ---------------------------------------------------------------------------
@@ -92,17 +117,18 @@ fetch_windows() {
 
 target="${1:-all}"
 case "$target" in
-    osx-arm64) fetch_osx_arm64 ;;
+    osx-arm64) fetch_macos osx-arm64 arm64 ;;
+    osx-x64) fetch_macos osx-x64 x86_64 ;;
     win-x64) fetch_windows win-x64 win64 ;;
     win-arm64) fetch_windows win-arm64 winarm64 ;;
     all)
-        fetch_osx_arm64
+        fetch_macos osx-arm64 arm64
+        fetch_macos osx-x64 x86_64
         fetch_windows win-x64 win64
         fetch_windows win-arm64 winarm64
-        echo "osx-x64 non couvert par ce script (voir l'en-tête) — à faire avant la release Windows/Mac Intel."
         ;;
     *)
-        echo "Usage: $0 [osx-arm64|win-x64|win-arm64|all]" >&2
+        echo "Usage: $0 [osx-arm64|osx-x64|win-x64|win-arm64|all]" >&2
         exit 1
         ;;
 esac
