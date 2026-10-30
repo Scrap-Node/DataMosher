@@ -57,7 +57,21 @@ montrer ; il dessine la timeline et gère son zoom seul.
 | `GET /api/videos/{id}/destruction/estimate` | ce qu'une passe toucherait, annoncé avant de détruire |
 | `POST /api/videos/{id}/destruction` (+ `/undo`, `/redo`, `/reset`) | la destruction d'octets et son journal |
 | `POST /api/videos/{id}/playback?frame=` | prépare la lecture autour d'une frame : deux séquences de JPEG |
-| `GET /api/videos/{id}/export` | l'AVI moshé, nommé `…-moshed.avi` |
+| `POST /api/videos/{id}/exports?format=mp4\|avi&save=` | lance un export ; `save=true` : app native, « Enregistrer sous » |
+| `GET /api/videos/{id}/exports/{job}` | où en est l'export : état, progression, encodeur |
+| `GET /api/videos/{id}/exports/{job}/file` | l'export fini, à télécharger (`…-moshed.mp4`, `…-moshed.avi`) |
+| `DELETE /api/videos/{id}/exports/{job}` | annule l'export : ffmpeg s'arrête, aucun fichier ne reste |
+| `GET /api/host` | `saveDialog` : l'hôte a-t-il un « Enregistrer sous » |
+
+**L'export** part de l'AVI moshé déjà rendu pour l'aperçu. Le **MP4**, sur le bouton
+Exporter, fige l'effet tel que l'app le montre : l'AVI est décodé par ffmpeg comme
+pour les aperçus, puis réencodé en H.264 par l'encodeur de l'OS
+(`h264_videotoolbox`, `h264_mf`), ou en MPEG-4 à défaut, sans son. Il s'encode en
+arrière-plan, avec progression et annulation. L'**AVI moshé** tel quel est dans le
+menu Fichier. Dans un navigateur, l'export fini se télécharge depuis son adresse ;
+dans l'app native, la WebView ne téléchargeant pas, le serveur ouvre le dialogue
+« Enregistrer sous » de Photino et écrit lui-même le fichier, tout ou rien
+(`ExportFile` de DataGlitchCore).
 
 Pour une I-frame supprimée, l'aperçu moshé montre la première frame survivante qui
 suit : c'est elle qui joue à cette place, et elle qui porte la bavure.

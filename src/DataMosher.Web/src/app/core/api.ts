@@ -100,6 +100,32 @@ export interface Clip {
   fps: number;
 }
 
+/**
+ * Ce que produit l'export : `mp4`, partageable, l'effet figé tel que l'app le
+ * montre ; ou `avi`, l'AVI moshé tel quel, pour le travailler ailleurs.
+ */
+export type ExportFormat = 'mp4' | 'avi';
+
+/** Ce que sait faire l'hôte : l'application native a un « Enregistrer sous ». */
+export interface HostInfo {
+  saveDialog: boolean;
+}
+
+/** Un export et où il en est. */
+export interface ExportJob {
+  id: string;
+  format: 'Mp4' | 'Avi';
+  state: 'Running' | 'Done' | 'Failed' | 'Cancelled';
+  /** De 0 à 1. */
+  progress: number;
+  fileName: string;
+  /** Où il a été enregistré, dans l'application native ; null s'il est à télécharger. */
+  path: string | null;
+  /** L'encodeur du MP4 : `mpeg4` quand celui de l'OS a manqué. */
+  encoder: string | null;
+  error: string | null;
+}
+
 export class ApiError extends Error {}
 
 /**
@@ -206,13 +232,30 @@ export class DataMosherApi {
     return `/api/videos/${id}/playback/${clip}/${kind}/${index}.jpg`;
   }
 
-  async exportFile(id: string): Promise<{ blob: Blob; name: string }> {
-    const response = await this.request(`/api/videos/${id}/export`);
-    const disposition = response.headers.get('Content-Disposition') ?? '';
-    const encoded = /filename\*=UTF-8''([^;]+)/i.exec(disposition)?.[1];
-    const plain = /filename="?([^";]+)"?/i.exec(disposition)?.[1];
-    const name = encoded ? decodeURIComponent(encoded) : (plain ?? 'moshed.avi');
-    return { blob: await response.blob(), name };
+  host(): Promise<HostInfo> {
+    return this.json('/api/host');
+  }
+
+  /**
+   * Lance un export. Avec `save`, dans l'application native, le serveur ouvre
+   * « Enregistrer sous » et écrit lui-même le fichier ; `job` est null si
+   * l'utilisateur a annulé le dialogue.
+   */
+  startExport(id: string, format: ExportFormat, save: boolean): Promise<{ job: ExportJob | null }> {
+    return this.post(`/api/videos/${id}/exports?format=${format}&save=${save}`);
+  }
+
+  exportJob(id: string, job: string): Promise<ExportJob> {
+    return this.json(`/api/videos/${id}/exports/${job}`);
+  }
+
+  async cancelExport(id: string, job: string): Promise<void> {
+    await this.request(`/api/videos/${id}/exports/${job}`, { method: 'DELETE' });
+  }
+
+  /** L'export fini, à télécharger par le navigateur lui-même, sans Blob. */
+  exportFileUrl(id: string, job: string): string {
+    return `/api/videos/${id}/exports/${job}/file`;
   }
 
   async remove(id: string): Promise<void> {

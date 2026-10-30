@@ -330,9 +330,104 @@ public sealed class MoshSession
 
     // ---------- export ----------
 
-    public byte[] Export() => AviWriter.Render(Buffer, Script);
+    /// <summary>L'export en cours ou le dernier fini : un seul à la fois par vidéo.</summary>
+    public ExportJob? Export { get; private set; }
 
-    public string ExportName => Path.GetFileNameWithoutExtension(FileName) + "-moshed.avi";
+    private string ExportsDirectory => Path.Combine(Directory, "exports");
+
+    /// <summary>Le nom proposé : <c>clip-moshed.mp4</c>, ou <c>clip-moshed.avi</c>.</summary>
+    public static string ExportName(string sourceName, ExportFormat format)
+    {
+        string stem = Path.GetFileNameWithoutExtension(sourceName);
+        if (string.IsNullOrWhiteSpace(stem)) stem = "sans-titre";
+        return stem + (format == ExportFormat.Mp4 ? "-moshed.mp4" : "-moshed.avi");
+    }
+
+    /// <summary>
+    /// Lance un export de l'état courant, sous <see cref="Gate"/>. Il part de
+    /// l'AVI moshé déjà rendu pour l'aperçu, refait seulement si l'état a
+    /// changé depuis, au lieu d'un nouveau rendu en mémoire. L'AVI est copié
+    /// tout de suite ; le MP4 s'encode ensuite en arrière-plan, depuis une
+    /// copie : les éditions suivantes peuvent réécrire l'AVI moshé sans le
+    /// toucher. Un export précédent est annulé, et son dossier supprimé.
+    /// </summary>
+    /// <param name="format">MP4 ou AVI.</param>
+    /// <param name="savePath">Le fichier choisi par « Enregistrer sous » ; null pour un téléchargement.</param>
+    /// <param name="ct">Annulation de la requête : elle n'arrête pas l'encodage, qui a son propre jeton.</param>
+    /// <exception cref="InvalidOperationException">Toutes les frames sont supprimées : rien à exporter.</exception>
+    public async Task<ExportJob> StartExportAsync(ExportFormat format, string? savePath, CancellationToken ct)
+    {
+        int frames = Output().Count;
+        if (frames == 0) throw new InvalidOperationException("Rien à exporter : toutes les frames sont supprimées.");
+
+        DiscardExport();
+        await EnsureMoshedRenderAsync(CombinedHash(), ct);
+
+        var job = new ExportJob(format, ExportName(FileName, format), Path.Combine(ExportsDirectory, Guid.NewGuid().ToString("N")[..12]), savePath);
+        System.IO.Directory.CreateDirectory(job.Directory);
+        Export = job;
+
+        if (format == ExportFormat.Avi)
+        {
+            try
+            {
+                using var file = ExportFile.Create(job.OutputPath);
+                File.Copy(MoshedAviPath, file.TempPath, overwrite: true);
+                file.Commit();
+                job.Complete(encoder: null);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                job.Fail($"Enregistrement impossible : {ex.Message}");
+            }
+            return job;
+        }
+
+        string source = Path.Combine(job.Directory, "source.avi");
+        File.Copy(MoshedAviPath, source);
+        _ = Task.Run(() => EncodeMp4Async(job, source, frames));
+        return job;
+    }
+
+    /// <summary>Annule l'export en cours s'il y en a un, et supprime ce qu'il a laissé à télécharger.</summary>
+    public void DiscardExport()
+    {
+        if (Export is not { } job) return;
+        Export = null;
+        job.Cancel();
+        MoshSessionStore.TryDelete(job.Directory);
+    }
+
+    private async Task EncodeMp4Async(ExportJob job, string source, int frames)
+    {
+        try
+        {
+            using var file = ExportFile.Create(job.OutputPath);
+            string encoder = await FfmpegExport.ToMp4Async(_runner, source, file.TempPath, frames, Fps, job, job.Token);
+            job.Token.ThrowIfCancellationRequested();
+            file.Commit();
+            job.Complete(encoder);
+        }
+        catch (OperationCanceledException)
+        {
+            job.Cancel();
+        }
+        catch (Exception ex)
+        {
+            job.Fail(ex is IOException or UnauthorizedAccessException ? $"Enregistrement impossible : {ex.Message}" : ex.Message);
+        }
+        finally
+        {
+            try
+            {
+                File.Delete(source);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // le dossier de l'export part de toute façon avec lui
+            }
+        }
+    }
 
     private bool IsFrame(int frame) => frame >= 0 && frame < Frames.Count;
 }

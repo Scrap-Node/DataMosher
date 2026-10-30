@@ -11,7 +11,18 @@
         <button scrap-menu-item [disabled]="ws.importing()" (click)="picker.click()">
           Ouvrir une vidéo…
         </button>
-        <button scrap-menu-item [disabled]="!ws.state()" (click)="ws.exportFile()">
+        <button
+          scrap-menu-item
+          [disabled]="!ws.state() || ws.exportJob()"
+          (click)="ws.exportFile('mp4')"
+        >
+          Exporter en MP4
+        </button>
+        <button
+          scrap-menu-item
+          [disabled]="!ws.state() || ws.exportJob()"
+          (click)="ws.exportFile('avi')"
+        >
           Exporter l'AVI moshé
         </button>
       </scrap-menu>
@@ -97,9 +108,19 @@
 
     <span class="spacer"></span>
     <scrap-theme-toggle />
-    <button scrap-button [disabled]="!ws.state()" (click)="ws.exportFile()">
-      <scrap-icon name="download" [size]="16" /> Exporter
-    </button>
+    <!-- Exporter donne le MP4 partageable ; l'AVI moshé est dans le menu Fichier -->
+    @if (ws.exportJob(); as job) {
+      <scrap-progress
+        class="export-progress"
+        [value]="job.progress"
+        [label]="job.format === 'Mp4' ? 'Export MP4' : 'Export AVI'"
+      />
+      <button scrap-button variant="ghost" size="s" (click)="ws.cancelExport()">Annuler</button>
+    } @else {
+      <button scrap-button [disabled]="!ws.state()" (click)="ws.exportFile('mp4')">
+        <scrap-icon name="download" [size]="16" /> Exporter
+      </button>
+    }
   </header>
 
   <main scrapShellMain>

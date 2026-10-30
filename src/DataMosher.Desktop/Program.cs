@@ -1,3 +1,4 @@
+using DataMosher.Desktop;
 using DataMosher.Server;
 using Photino.NET;
 
@@ -49,6 +50,12 @@ internal static class Program
 
         builder.AddDataMosher();
 
+        // Exporter : la WebView ne télécharge pas comme un navigateur. Le
+        // serveur ouvre ce dialogue « Enregistrer sous », puis écrit lui-même
+        // le fichier à l'endroit choisi.
+        var saveDialog = new PhotinoSaveFileDialog();
+        builder.Services.AddSingleton<ISaveFileDialog>(saveDialog);
+
         var app = builder.Build();
         app.MapDataMosher();
 
@@ -66,6 +73,7 @@ internal static class Program
             .SetMinSize(1000, 620)
             .SetResizable(true)
             .Load(url);
+        saveDialog.Attach(window);
 
         // Windows : l'icône de la fenêtre, reprise par la barre de titre et la
         // barre des tâches. Sur macOS, le Dock prend celle du bundle

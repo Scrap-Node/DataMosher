@@ -25,7 +25,7 @@ public sealed class ApiTests : IAsyncLifetime
         Converters = { new JsonStringEnumConverter() },
     };
 
-    private static readonly Lazy<byte[]> Mp4 = new(MakeMp4);
+    internal static readonly Lazy<byte[]> Mp4 = new(MakeMp4);
 
     private WebApplication _app = null!;
     private HttpClient _client = null!;
@@ -281,15 +281,44 @@ public sealed class ApiTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Export_NamesTheMoshedAvi()
+    public async Task Export_DownloadsTheMoshedAviUnderItsName()
     {
         var state = await ImportAsync(gop: 10);
         await PostAsync<ActionResult>($"/api/videos/{state.Id}/frames/10/delete");
 
-        var export = await _client.GetAsync($"/api/videos/{state.Id}/export");
+        var start = await PostAsync<ExportStartDto>($"/api/videos/{state.Id}/exports?format=avi");
+        Assert.Equal(ExportState.Done, start.Job!.State);
+        Assert.Null(start.Job.Path);
+
+        var export = await _client.GetAsync($"/api/videos/{state.Id}/exports/{start.Job.Id}/file");
         Assert.Equal("essai-moshed.avi", export.Content.Headers.ContentDisposition?.FileName?.Trim('"'));
-        var bytes = await export.Content.ReadAsByteArrayAsync();
-        Assert.Equal("RIFF", Encoding.ASCII.GetString(bytes, 0, 4));
+        var session = Store.Get(state.Id)!;
+        Assert.Equal(AviWriter.Render(session.Buffer, session.Script), await export.Content.ReadAsByteArrayAsync());
+    }
+
+    [Fact]
+    public async Task Export_RefusesAnUnknownFormat()
+    {
+        var state = await ImportAsync(gop: 10);
+        var response = await _client.PostAsync($"/api/videos/{state.Id}/exports?format=gif", null);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("mp4, avi", await DetailAsync(response));
+    }
+
+    [Fact]
+    public async Task Host_HasNoSaveDialogOnTheWeb()
+    {
+        var host = await _client.GetFromJsonAsync<HostDto>("/api/host", Json);
+        Assert.False(host!.SaveDialog);
+    }
+
+    [Fact]
+    public async Task SaveAs_IsUnavailableOnTheWeb()
+    {
+        var state = await ImportAsync(gop: 10);
+        var response = await _client.PostAsync($"/api/videos/{state.Id}/exports?format=avi&save=true", null);
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        Assert.Contains("application", await DetailAsync(response));
     }
 
     [Fact]

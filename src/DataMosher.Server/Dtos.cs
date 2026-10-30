@@ -71,3 +71,25 @@ public sealed record ActionResult(bool Changed, MoshStateDto State);
 /// </summary>
 public sealed record PlaybackDto(
     string OrigClip, string MoshClip, int Start, int End, int[] Mapped, int[] Positions, int[] Slots, double Fps);
+
+/// <summary>Ce que sait faire l'hôte : l'application native a un « Enregistrer sous ».</summary>
+public sealed record HostDto(bool SaveDialog);
+
+/// <summary>
+/// Un export et où il en est. <see cref="Path"/> : là où il a été enregistré,
+/// dans l'application native ; null quand le navigateur doit le télécharger.
+/// <see cref="Encoder"/> : l'encodeur du MP4 (<c>mpeg4</c> quand celui de
+/// l'OS a manqué).
+/// </summary>
+public sealed record ExportJobDto(
+    string Id,
+    ExportFormat Format,
+    ExportState State,
+    double Progress,
+    string FileName,
+    string? Path,
+    string? Encoder,
+    string? Error);
+
+/// <summary>Un export lancé ; <see cref="Job"/> null si l'utilisateur a annulé « Enregistrer sous ».</summary>
+public sealed record ExportStartDto(ExportJobDto? Job);
