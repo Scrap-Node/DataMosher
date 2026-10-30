@@ -76,12 +76,21 @@ public sealed class FfmpegRunner
     }
 
     public Task<FfmpegResult> RunFfmpegAsync(IEnumerable<string> args, CancellationToken ct = default) =>
-        RunAsync(_ffmpegPath, args, ct);
+        RunAsync(_ffmpegPath, args, null, ct);
+
+    /// <summary>
+    /// ffmpeg, en lisant sa sortie standard ligne à ligne pendant qu'il
+    /// tourne : c'est là que <c>-progress pipe:1</c> écrit son avancement. La
+    /// sortie standard n'est alors pas gardée dans le résultat.
+    /// </summary>
+    public Task<FfmpegResult> RunFfmpegAsync(IEnumerable<string> args, Action<string> onOutputLine, CancellationToken ct = default) =>
+        RunAsync(_ffmpegPath, args, onOutputLine, ct);
 
     public Task<FfmpegResult> RunFfprobeAsync(IEnumerable<string> args, CancellationToken ct = default) =>
-        RunAsync(_ffprobePath, args, ct);
+        RunAsync(_ffprobePath, args, null, ct);
 
-    private static async Task<FfmpegResult> RunAsync(string exePath, IEnumerable<string> args, CancellationToken ct)
+    private static async Task<FfmpegResult> RunAsync(
+        string exePath, IEnumerable<string> args, Action<string>? onOutputLine, CancellationToken ct)
     {
         var psi = new ProcessStartInfo(exePath)
         {
@@ -97,12 +106,42 @@ public sealed class FfmpegRunner
         // Les deux flux sont lus en parallèle AVANT d'attendre la fin du
         // process : les lire l'un après l'autre risquerait un blocage si
         // l'un des deux tampons se remplit pendant qu'on ignore l'autre.
-        var stdoutTask = process.StandardOutput.ReadToEndAsync(ct);
+        var stdoutTask = onOutputLine is null
+            ? process.StandardOutput.ReadToEndAsync(ct)
+            : ReadLinesAsync(process.StandardOutput, onOutputLine, ct);
         var stderrTask = process.StandardError.ReadToEndAsync(ct);
-        await process.WaitForExitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await process.WaitForExitAsync(ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // Cesser de l'attendre ne l'arrête pas : sans ça, un export
+            // annulé continuerait d'encoder en arrière-plan.
+            Kill(process);
+            throw;
+        }
         string stdout = await stdoutTask.ConfigureAwait(false);
         string stderr = await stderrTask.ConfigureAwait(false);
 
         return new FfmpegResult(process.ExitCode, stdout, stderr);
+    }
+
+    private static async Task<string> ReadLinesAsync(StreamReader reader, Action<string> onLine, CancellationToken ct)
+    {
+        while (await reader.ReadLineAsync(ct).ConfigureAwait(false) is { } line) onLine(line);
+        return "";
+    }
+
+    private static void Kill(Process process)
+    {
+        try
+        {
+            process.Kill(entireProcessTree: true);
+        }
+        catch (InvalidOperationException)
+        {
+            // déjà terminé
+        }
     }
 }

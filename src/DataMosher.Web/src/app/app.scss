@@ -52,3 +52,8 @@ aside {
   align-items: center;
   gap: var(--scrap-space-1);
 }
+
+// Pendant un export, sa progression prend la place du bouton Exporter
+.export-progress {
+  width: 180px;
+}

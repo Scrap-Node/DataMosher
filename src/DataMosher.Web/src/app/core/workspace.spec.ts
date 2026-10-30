@@ -1,6 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { ScrapToast } from '@scrapnode/scrap-ui';
-import { DataMosherApi, type ActionResult, type MoshState } from './api';
+import { DataMosherApi, type ActionResult, type ExportJob, type MoshState } from './api';
 import { Workspace } from './workspace';
 
 /** Un état minimal, avec `passes` passes de destruction au journal. */
@@ -107,5 +107,105 @@ describe('Workspace, retours par toast', () => {
     expect(ws.modified()).toBe(true);
     ws.state.set(state(1, 0));
     expect(ws.modified()).toBe(true);
+  });
+});
+
+/** Un export MP4 à télécharger, à compléter. */
+const job = (over: Partial<ExportJob> = {}): ExportJob => ({
+  id: 'j1',
+  format: 'Mp4',
+  state: 'Running',
+  progress: 0,
+  fileName: 'clip-moshed.mp4',
+  path: null,
+  encoder: null,
+  error: null,
+  ...over,
+});
+
+describe('Workspace, export', () => {
+  let ws: Workspace;
+  let toast: ScrapToast;
+  let click: ReturnType<typeof vi.spyOn>;
+  let api: {
+    estimate: ReturnType<typeof vi.fn>;
+    startExport: ReturnType<typeof vi.fn>;
+    exportJob: ReturnType<typeof vi.fn>;
+    cancelExport: ReturnType<typeof vi.fn>;
+    exportFileUrl: ReturnType<typeof vi.fn>;
+  };
+  const messages = () => toast.items().map((t) => [t.tone, t.message]);
+
+  beforeEach(() => {
+    api = {
+      estimate: vi
+        .fn()
+        .mockResolvedValue({ regions: 1, bytes: 1, blocks: 1, effectiveBlockSize: 64 }),
+      startExport: vi.fn(),
+      exportJob: vi.fn(),
+      cancelExport: vi.fn().mockResolvedValue(undefined),
+      exportFileUrl: vi.fn((id: string, j: string) => `/api/videos/${id}/exports/${j}/file`),
+    };
+    TestBed.configureTestingModule({ providers: [{ provide: DataMosherApi, useValue: api }] });
+    ws = TestBed.inject(Workspace);
+    toast = TestBed.inject(ScrapToast);
+    ws.state.set(state(0));
+    // le téléchargement passe par le clic d'un lien : on le retient sans naviguer
+    click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    toast.clear();
+    vi.restoreAllMocks();
+  });
+
+  it("suit un MP4 jusqu'au bout, puis le fait télécharger", async () => {
+    api.startExport.mockResolvedValue({ job: job() });
+    api.exportJob
+      .mockResolvedValueOnce(job({ progress: 0.5 }))
+      .mockResolvedValueOnce(job({ state: 'Done', progress: 1, encoder: 'h264_videotoolbox' }));
+
+    const running = ws.exportFile('mp4');
+    await vi.waitFor(() => expect(ws.exportJob()?.progress).toBe(0.5));
+    await running;
+
+    expect(api.startExport).toHaveBeenCalledWith('v1', 'mp4');
+    expect(click).toHaveBeenCalledOnce();
+    expect((click.mock.contexts[0] as HTMLAnchorElement).href).toContain(
+      '/api/videos/v1/exports/j1/file',
+    );
+    expect(messages()).toEqual([['success', 'Exporté : clip-moshed.mp4']]);
+    expect(ws.exportJob()).toBeNull();
+  });
+
+  it('dit quand le MP4 a dû se rabattre sur le MPEG-4', async () => {
+    api.startExport.mockResolvedValue({ job: job({ state: 'Done', encoder: 'mpeg4' }) });
+    await ws.exportFile('mp4');
+    expect(messages()[0][1]).toContain('en MPEG-4');
+  });
+
+  it("annuler arrête le suivi, sans toast d'erreur", async () => {
+    api.startExport.mockResolvedValue({ job: job() });
+    api.exportJob.mockResolvedValue(job({ progress: 0.2 }));
+
+    const running = ws.exportFile('mp4');
+    await vi.waitFor(() => expect(ws.exportJob()).not.toBeNull());
+    await ws.cancelExport();
+    await running;
+
+    expect(api.cancelExport).toHaveBeenCalledWith('v1', 'j1');
+    expect(messages()).toEqual([['neutral', 'Export annulé.']]);
+    expect(ws.exportJob()).toBeNull();
+    expect(click).not.toHaveBeenCalled();
+  });
+
+  it('dit pourquoi un export a échoué', async () => {
+    api.startExport.mockResolvedValue({
+      job: job({ state: 'Failed', error: "Aucun encodeur n'a pu produire le MP4." }),
+    });
+    await ws.exportFile('mp4');
+    expect(messages()).toEqual([
+      ['danger', "Export impossible : Aucun encodeur n'a pu produire le MP4."],
+    ]);
   });
 });

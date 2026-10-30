@@ -64,6 +64,8 @@ public sealed class MoshSessionStore : IDisposable
     public bool Remove(string id)
     {
         if (!_sessions.TryRemove(id, out var session)) return false;
+        // un MP4 en cours d'encodage s'arrête avec sa vidéo
+        session.DiscardExport();
         TryDelete(session.Directory);
         return true;
     }
@@ -99,6 +101,7 @@ public sealed class MoshSessionStore : IDisposable
     /// <summary>À l'arrêt de l'application, tout le dossier de travail part.</summary>
     public void Dispose()
     {
+        foreach (var session in _sessions.Values) session.DiscardExport();
         _sessions.Clear();
         TryDelete(Root);
     }

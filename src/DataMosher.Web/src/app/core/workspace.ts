@@ -6,6 +6,8 @@ import {
   FRAME,
   type ActionResult,
   type Estimate,
+  type ExportFormat,
+  type ExportJob,
   type Limits,
   type MoshState,
   type Operator,
@@ -19,6 +21,8 @@ import { ViewWindow } from './view-window';
 const MAX_PLAYBACK_FRAMES = 1200;
 /** Une erreur reste plus longtemps qu'une confirmation : on a le temps de la lire. */
 const ERROR_TOAST_MS = 8000;
+/** Rythme auquel on demande où en est un export. */
+const EXPORT_POLL_MS = 300;
 
 /**
  * L'état de l'écran et ce qui le fait bouger : la vidéo importée, la frame
@@ -48,6 +52,10 @@ export class Workspace {
   readonly status = signal('Prêt.');
   readonly importing = signal(false);
   readonly busy = signal(false);
+
+  // ---------- export ----------
+  /** L'export en cours, avec sa progression ; null quand il n'y en a pas. */
+  readonly exportJob = signal<ExportJob | null>(null);
 
   // ---------- timeline ----------
   readonly currentFrame = signal(0);
@@ -344,22 +352,66 @@ export class Workspace {
     if (!this.player.step(delta)) this.selectFrame(this.currentFrame() + delta);
   }
 
-  async exportFile(): Promise<void> {
+  /**
+   * Exporte l'état courant : l'export fini se télécharge depuis son adresse,
+   * sans Blob. Le MP4 s'encode en arrière-plan : on suit sa progression
+   * jusqu'au bout.
+   */
+  async exportFile(format: ExportFormat = 'mp4'): Promise<void> {
     const s = this.state();
-    if (!s) return;
+    if (!s || this.exportJob()) return;
+    let jobId: string | null = null;
     try {
-      const { blob, name } = await this.api.exportFile(s.id);
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = name;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      URL.revokeObjectURL(url);
-      this.toast.show(`Exporté : ${name}`, 'success');
+      const { job } = await this.api.startExport(s.id, format);
+      if (!job) return;
+      jobId = job.id;
+      this.exportJob.set(job);
+      let current = job;
+      while (current.state === 'Running') {
+        await delay(EXPORT_POLL_MS);
+        if (this.exportJob()?.id !== jobId) return;
+        current = await this.api.exportJob(s.id, jobId);
+        if (this.exportJob()?.id !== jobId) return;
+        this.exportJob.set(current);
+      }
+      this.finishExport(s.id, current);
     } catch (e) {
-      this.fail(`Export impossible : ${message(e)}`);
+      // annulé entre-temps : cancelExport l'a déjà dit
+      if (jobId === null || this.exportJob()?.id === jobId)
+        this.fail(`Export impossible : ${message(e)}`);
+    } finally {
+      if (jobId !== null && this.exportJob()?.id === jobId) this.exportJob.set(null);
+    }
+  }
+
+  /** Arrête l'export en cours ; le serveur arrête ffmpeg et ne laisse aucun fichier. */
+  async cancelExport(): Promise<void> {
+    const s = this.state();
+    const job = this.exportJob();
+    if (!s || !job) return;
+    this.exportJob.set(null);
+    await this.api.cancelExport(s.id, job.id).catch(() => undefined);
+    this.toast.show('Export annulé.', 'neutral');
+  }
+
+  private finishExport(id: string, job: ExportJob): void {
+    switch (job.state) {
+      case 'Done': {
+        if (!job.path) download(this.api.exportFileUrl(id, job.id));
+        // le MP4 s'est rabattu sur le MPEG-4 : il se lit moins bien partout, autant le dire
+        const fallback =
+          job.format === 'Mp4' && job.encoder === 'mpeg4'
+            ? " (en MPEG-4 : pas d'encodeur H.264 sur cette machine)"
+            : '';
+        this.toast.show(`Exporté : ${job.path ?? job.fileName}${fallback}`, 'success');
+        break;
+      }
+      case 'Failed':
+        this.fail(`Export impossible : ${job.error ?? 'erreur inconnue.'}`);
+        break;
+      case 'Cancelled':
+        this.toast.show('Export annulé.', 'neutral');
+        break;
     }
   }
 
@@ -411,6 +463,18 @@ export class Workspace {
       this.estimate.set(null);
     }
   }
+}
+
+const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** Fait télécharger une adresse au navigateur, sous le nom que donne le serveur. */
+function download(url: string): void {
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = '';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
 }
 
 function message(e: unknown): string {

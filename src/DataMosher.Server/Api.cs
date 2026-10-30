@@ -62,7 +62,16 @@ internal static class DataMosherApi
         // lecture et export
         video.MapPost("/playback", PlaybackAsync);
         video.MapGet("/playback/{clip}/{kind}/{index:int}.jpg", PlaybackImage);
-        video.MapGet("/export", ExportAsync);
+        video.MapPost("/exports", StartExportAsync);
+        video.MapGet("/exports/{job}", ExportStatus);
+        video.MapGet("/exports/{job}/file", ExportDownload);
+        video.MapDelete("/exports/{job}", (string id, string job, MoshSessionStore store, CancellationToken ct) =>
+            WithSessionAsync(id, store, ct, s =>
+            {
+                if (s.Export?.Id != job) return Task.FromResult(Results.NotFound());
+                s.DiscardExport();
+                return Task.FromResult(Results.NoContent());
+            }));
     }
 
     // ---------- import ----------
@@ -307,8 +316,63 @@ internal static class DataMosherApi
         return Results.File(path, "image/jpeg");
     }
 
-    private static Task<IResult> ExportAsync(string id, MoshSessionStore store, CancellationToken ct) =>
-        WithSessionAsync(id, store, ct, s => Task.FromResult(Results.File(s.Export(), "video/x-msvideo", s.ExportName)));
+    /// <summary>
+    /// Lance un export. <c>format</c> : <c>mp4</c> ou <c>avi</c>. L'export se
+    /// télécharge une fois fini, depuis <see cref="ExportDownload"/>.
+    /// </summary>
+    private static async Task<IResult> StartExportAsync(string id, string? format, MoshSessionStore store, CancellationToken ct)
+    {
+        if (store.Get(id) is null) return Gone();
+        if (!TryParseExport(format, out var kind)) return UnknownExport(format);
+
+        return await WithSessionAsync(id, store, ct, async session =>
+        {
+            try
+            {
+                var job = await session.StartExportAsync(kind, savePath: null, ct);
+                return Results.Ok(new ExportStartDto(job.ToDto()));
+            }
+            catch (InvalidOperationException ex)
+            {
+                return Refused(ex.Message);
+            }
+        });
+    }
+
+    /// <summary>Où en est un export. Sans verrou : l'état d'un export se lit à tout moment, même pendant une édition.</summary>
+    private static IResult ExportStatus(string id, string job, MoshSessionStore store)
+    {
+        if (store.Get(id) is not { } s) return Gone();
+        return s.Export is { } export && export.Id == job ? Results.Ok(export.ToDto()) : ExportGone();
+    }
+
+    /// <summary>L'export fini, à télécharger par le navigateur, sous son nom.</summary>
+    private static IResult ExportDownload(string id, string job, MoshSessionStore store)
+    {
+        if (store.Get(id) is not { } s) return Gone();
+        if (s.Export is not { } export || export.Id != job || export.Saved || export.State != ExportState.Done
+            || !File.Exists(export.OutputPath))
+            return ExportGone();
+
+        string type = export.Format == ExportFormat.Mp4 ? "video/mp4" : "video/x-msvideo";
+        return Results.File(export.OutputPath, type, export.FileName);
+    }
+
+    private static bool TryParseExport(string? format, out ExportFormat kind)
+    {
+        switch (format)
+        {
+            case "mp4":
+                kind = ExportFormat.Mp4;
+                return true;
+            case "avi":
+                kind = ExportFormat.Avi;
+                return true;
+            default:
+                kind = default;
+                return false;
+        }
+    }
 
     // ---------- outils ----------
 
@@ -337,6 +401,18 @@ internal static class DataMosherApi
 
     private static IResult Refused(string detail) =>
         Results.Problem(detail: detail, statusCode: StatusCodes.Status400BadRequest, title: "Action refusée");
+
+    private static IResult UnknownExport(string? format) =>
+        Results.Problem(
+            detail: $"Format d'export inconnu : « {format} ». Formats possibles : mp4, avi.",
+            statusCode: StatusCodes.Status400BadRequest,
+            title: "Export refusé");
+
+    private static IResult ExportGone() =>
+        Results.Problem(
+            detail: "Cet export n'existe plus : relance-le.",
+            statusCode: StatusCodes.Status404NotFound,
+            title: "Export introuvable");
 
     private static IResult Gone() =>
         Results.Problem(

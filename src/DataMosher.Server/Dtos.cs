@@ -56,3 +56,22 @@ public sealed record ActionResult(bool Changed, MoshStateDto State);
 /// correspondante (<see cref="Mapped"/>), dont on montre l'original en regard.
 /// </summary>
 public sealed record PlaybackDto(string OrigClip, string MoshClip, int Start, int End, int[] Mapped, double Fps);
+
+/// <summary>
+/// Un export et où il en est. <see cref="Path"/> : là où il a été enregistré,
+/// dans l'application native ; null quand le navigateur doit le télécharger.
+/// <see cref="Encoder"/> : l'encodeur du MP4 (<c>mpeg4</c> quand celui de
+/// l'OS a manqué).
+/// </summary>
+public sealed record ExportJobDto(
+    string Id,
+    ExportFormat Format,
+    ExportState State,
+    double Progress,
+    string FileName,
+    string? Path,
+    string? Encoder,
+    string? Error);
+
+/// <summary>Un export lancé ; <see cref="Job"/> null si l'utilisateur a annulé « Enregistrer sous ».</summary>
+public sealed record ExportStartDto(ExportJobDto? Job);
