@@ -28,54 +28,40 @@ test `EmbeddedFfmpeg_EncodesTheMp4` le signale. Relancer `fetch-ffmpeg.sh osx-ar
 | RID | Source | Statut |
 |---|---|---|
 | `osx-arm64` | Compilé depuis les sources officielles ffmpeg.org | ✅ Couvert |
+| `osx-x64` | idem, cross-compilé depuis un Mac arm64 (`-arch x86_64`, `--enable-cross-compile`) ; demande `nasm` | ✅ Couvert |
 | `win-x64` | [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds), variante `-lgpl-` | ✅ Couvert |
 | `win-arm64` | idem | ✅ Couvert |
-| `osx-x64` | — | ❌ Pas encore : nécessite une machine Intel, une cross-compilation (osxcross), ou un runner CI macOS x64. À faire avant une release visant les Mac Intel. |
+
+Les binaires macOS visent macOS 12.0 (`MACOS_MIN` dans le script), comme le
+runtime .NET 9 embarqué. Sans cette option, clang vise la version du Mac qui
+compile, et ffmpeg ne tournerait sur aucun macOS plus ancien : `otool -l ffmpeg
+| grep minos` doit afficher `12.0`.
 
 `fetch-ffmpeg.sh` documente et reproduit exactement les options de
 compilation utilisées (`./configure` affiche lui-même `License: LGPL version
 2.1 or later` en résumé — le garde-fou empirique à surveiller si ce script
 évolue).
 
-## ⚠️ À régler avant la release (Task #8) : signature du .app macOS
+## ffmpeg dans le .app macOS et Gatekeeper
 
-Constaté empiriquement en testant l'embarquement réel (pas supposé) : une
-fois publié dans `DataMosher.app/Contents/MacOS/ffmpeg-bin/ffmpeg` (le vrai
-bundle produit par `dotnet publish` + `bundle-mac-app.sh`, avec son
-`Info.plist`), le binaire ffmpeg — pourtant identique octet pour octet, avec
-une signature ad-hoc valide (`codesign --verify` la trouve saine) — se fait
-tuer (`SIGKILL`, code 137) à chaque tentative d'exécution.
+ffmpeg tué (`SIGKILL`, code 137) une fois dans le `.app` : c'était la
+quarantaine. Un fichier téléchargé, puis dézippé par Utilitaire d'archive,
+porte l'attribut `com.apple.quarantine`, et chaque fichier du `.app` aussi.
+Gatekeeper ne juge pas un exécutable imbriqué seul, il juge le bundle qui le
+contient :
 
-Ce qui a été vérifié :
-- Le même binaire, copié tel quel n'importe où EN DEHORS d'un bundle `.app`
-  (même dans un dossier nommé `Fake.app/Contents/MacOS/...` sans vrai
-  `Info.plist`), s'exécute normalement, de façon répétée. Le problème est
-  donc spécifique au fait de finir dans un VRAI bundle applicatif reconnu
-  (LaunchServices/Gatekeeper), pas à la copie en tant que telle ni au nom du
-  dossier.
-- `codesign --deep --force --sign - DataMosher.app` échoue sur ce bundle
-  assemblé à la main : d'abord bloqué par un xattr `com.apple.FinderInfo`
-  résiduel sur le dossier `.app` lui-même (`xattr -cr` le règle), puis par
-  "bundle format unrecognized" — l'heuristique de détection de bundles
-  imbriqués de `--deep` se perd dans l'arborescence `wwwroot/_content/...`
-  (des noms de dossiers avec un point, ex. `DataGlitchCore.Ui`, qu'elle
-  prend pour des bundles). Signer d'abord les binaires imbriqués puis le
-  bundle englobant SANS `--deep` (l'ordre recommandé par Apple) s'est heurté
-  à des erreurs différentes ("is already signed", "code has no resources
-  but signature indicates they must be present") pas résolues dans le temps
-  disponible.
+| Bundle | ffmpeg en quarantaine |
+|---|---|
+| hors de tout bundle | tué |
+| dans un bundle en quarantaine, non signé | l'app entière est « endommagée », aucun moyen de l'ouvrir sauf `xattr` |
+| dans un bundle en quarantaine, signé ad-hoc | l'app est « non ouverte », Réglages Système propose « Ouvrir quand même » |
+| dans un bundle sorti de quarantaine (`xattr -dr com.apple.quarantine`) | tourne |
 
-Piste la plus prometteuse, pas encore essayée : ne PAS placer `ffmpeg-bin/`
-À L'INTÉRIEUR du bundle (`Contents/MacOS/` est précisément la zone que
-Gatekeeper scrute le plus). Le poser comme simple voisin de
-`DataMosher.app` dans le dossier de publication (`publish/ffmpeg-bin/` à
-côté de `publish/DataMosher.app`, tous deux distribués ensemble dans la même
-archive/DMG) contourne entièrement la validation "cohérence de bundle"
-puisqu'il n'est alors plus techniquement DANS le bundle. Demanderait
-d'ajuster la convention de résolution de `FfmpegRunner.Resolve` (chercher
-`../ffmpeg-bin/` en plus de `ffmpeg-bin/` quand l'exécutable tourne depuis
-`Contents/MacOS/`) et le câblage `DataMosher.Desktop.csproj` /
-`bundle-mac-app.sh` en conséquence.
+`bundle-mac-app.sh` signe donc le bundle entier, ad-hoc : chaque fichier de
+`Contents/MacOS` d'abord, puis le bundle, sans `--deep`. Les `.dll` et
+`wwwroot/` y sont traités comme du code imbriqué : leur signature est rangée
+dans leurs attributs étendus, que `ditto -c -k --sequesterRsrc` conserve dans
+le zip et qu'Utilitaire d'archive restaure.
 
 Sans rapport avec Windows : `win-x64`/`win-arm64` n'ont pas cette notion de
 bundle applicatif signé de la même façon — ce risque est spécifique à macOS.
