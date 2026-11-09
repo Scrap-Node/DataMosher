@@ -135,3 +135,17 @@ cd src/DataMosher.Web && npm start   # http://localhost:4200
 dotnet test                          # moteur et API (ffmpeg requis)
 cd src/DataMosher.Web && npm test    # logique du front
 ```
+
+## Licence
+
+Apache 2.0, voir `LICENSE` et `NOTICE`. La licence porte sur le code : elle ne
+cède ni le nom « Scrap », ni les logos, ni les autres signes distinctifs des
+projets Scrap Node.
+
+L'app native embarque des composants tiers, chacun sous sa licence : ffmpeg
+(LGPL 2.1 ou ultérieure), le runtime .NET, Photino, le chargeur WebView2 sous
+Windows et les paquets du front. [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md)
+les recense. La publication le copie à côté de l'exécutable, avec `LICENSE`,
+`NOTICE` et les licences du runtime ; celles de ffmpeg vont dans `ffmpeg-bin/`.
+La LGPL demande aussi de publier les sources de ffmpeg au même endroit que l'app :
+voir [`tools/ffmpeg/README.md`](tools/ffmpeg/README.md).
