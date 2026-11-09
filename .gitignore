@@ -9,7 +9,8 @@ tools/ffmpeg/osx-arm64/
 tools/ffmpeg/osx-x64/
 tools/ffmpeg/win-x64/
 tools/ffmpeg/win-arm64/
-tools/ffmpeg/LICENSE-LGPLv3.txt
+# Archive des sources de ffmpeg, à joindre aux releases (tools/ffmpeg/README.md)
+tools/ffmpeg/sources/
 
 # Front Angular compilé par DataMosher.Server (ng build)
 src/DataMosher.Server/wwwroot/
