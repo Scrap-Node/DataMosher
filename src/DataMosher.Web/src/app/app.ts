@@ -1,5 +1,5 @@
 import { DOCUMENT } from '@angular/common';
-import { ChangeDetectionStrategy, Component, computed, inject } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
 import {
   formatShortcut,
   isMacPlatform,
@@ -25,6 +25,7 @@ import {
   ScrapThemeToggle,
   ScrapToasts,
 } from '@scrapnode/scrap-ui';
+import { About } from './about/about';
 import { Workspace } from './core/workspace';
 import { Inspector } from './inspector/inspector';
 import { Stage } from './stage/stage';
@@ -38,6 +39,7 @@ import { Stage } from './stage/stage';
   selector: 'dm-root',
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
+    About,
     Inspector,
     ScrapButton,
     ScrapIcon,
@@ -73,6 +75,9 @@ export class App {
     const mac = isMacPlatform(this.document.defaultView);
     return { copy: formatShortcut('mod+c', mac), paste: formatShortcut('mod+v', mac) };
   })();
+
+  /** Aide › À propos : la licence et les composants tiers, dont FFmpeg. */
+  protected readonly aboutOpen = signal(false);
 
   protected readonly status = computed(() =>
     this.ws.importing()

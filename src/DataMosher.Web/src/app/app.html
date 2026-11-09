@@ -97,6 +97,11 @@
           Inverser les écrans
         </button>
       </scrap-menu>
+
+      <button scrap-button variant="ghost" size="s" [scrapMenuTrigger]="helpMenu">Aide</button>
+      <scrap-menu #helpMenu label="Aide">
+        <button scrap-menu-item (click)="aboutOpen.set(true)">À propos de DataMosher</button>
+      </scrap-menu>
     </nav>
     <input
       #picker
@@ -148,3 +153,4 @@
 </scrap-shell>
 
 <scrap-toasts />
+<dm-about [(open)]="aboutOpen" />
