@@ -122,6 +122,9 @@ internal static class DataMosherApi
                     "Relève le cap, ou importe un extrait plus court.");
             }
 
+            // la place se fait avant de charger, pas après : le nouveau fichier
+            // ne vient pas s'ajouter en mémoire aux trois qui y sont déjà
+            store.MakeRoom();
             var buffer = FileBuffer.Load(aviPath, mb * Mb);
             var frames = AviIndex.Parse(buffer);
             if (frames.Count == 0) throw new InvalidOperationException("aucune frame vidéo trouvée après import.");

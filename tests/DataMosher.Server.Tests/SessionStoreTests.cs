@@ -53,6 +53,39 @@ public sealed class SessionStoreTests : IDisposable
     }
 
     [Fact]
+    public void MakeRoom_LetsTheLeastRecentlyUsedGoBeforeTheNextImport()
+    {
+        var sessions = new List<MoshSession>();
+        for (int i = 0; i < MoshSessionStore.MaxSessions; i++)
+        {
+            sessions.Add(_store.Add(Session()));
+            _clock.Advance(TimeSpan.FromSeconds(1));
+        }
+        Assert.NotNull(_store.Get(sessions[0].Id));
+
+        // la place est faite avant le chargement : une de moins, dossier compris
+        Assert.Equal(1, _store.MakeRoom());
+        Assert.Equal(MoshSessionStore.MaxSessions - 1, _store.Count);
+        Assert.Null(_store.Get(sessions[1].Id));
+        Assert.False(Directory.Exists(sessions[1].Directory));
+
+        // la vidéo importée prend la place libérée, sans en chasser une autre
+        _store.Add(Session());
+        Assert.Equal(MoshSessionStore.MaxSessions, _store.Count);
+        Assert.NotNull(_store.Get(sessions[0].Id));
+        Assert.NotNull(_store.Get(sessions[2].Id));
+    }
+
+    [Fact]
+    public void MakeRoom_KeepsEveryVideoWhileThereIsRoom()
+    {
+        var kept = _store.Add(Session());
+        Assert.Equal(0, _store.MakeRoom());
+        Assert.NotNull(_store.Get(kept.Id));
+        Assert.True(Directory.Exists(kept.Directory));
+    }
+
+    [Fact]
     public void Sweep_ForgetsOnlyIdleVideos()
     {
         var idle = _store.Add(Session());

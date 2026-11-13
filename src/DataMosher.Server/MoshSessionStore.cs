@@ -37,12 +37,40 @@ public sealed class MoshSessionStore : IDisposable
         return (id, dir);
     }
 
+    /// <summary>
+    /// Fait de la place pour une vidéo de plus, AVANT de la charger : si le
+    /// store est plein, la moins récemment utilisée part tout de suite, et la
+    /// mémoire qu'elle tenait est rendue au système avant la nouvelle
+    /// allocation. Sans ça, l'éviction n'avait lieu qu'à l'ajout, une fois le
+    /// nouveau fichier en mémoire à côté des trois autres.
+    /// </summary>
+    /// <returns>Le nombre de vidéos oubliées.</returns>
+    public int MakeRoom()
+    {
+        int removed = 0;
+        lock (_evict)
+        {
+            while (_sessions.Count >= MaxSessions)
+            {
+                var oldest = _sessions.Values.MinBy(s => s.LastUse);
+                if (oldest is null || !Remove(oldest.Id)) break;
+                removed++;
+            }
+        }
+        // Un buffer, c'est deux tableaux de la taille du fichier, sur le tas des
+        // gros objets : sans collecte complète, ils restent alloués pendant que
+        // le suivant se charge. Une fois par import, au plus.
+        if (removed > 0) GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true);
+        return removed;
+    }
+
     public MoshSession Add(MoshSession session)
     {
         session.LastUse = _time.GetTimestamp();
         lock (_evict)
         {
-            // Plein : la moins récemment utilisée laisse sa place
+            // Plein malgré MakeRoom (deux imports en même temps) : la moins
+            // récemment utilisée laisse sa place
             while (_sessions.Count >= MaxSessions)
             {
                 var oldest = _sessions.Values.MinBy(s => s.LastUse);
