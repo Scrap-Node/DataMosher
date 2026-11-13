@@ -318,7 +318,7 @@ internal sealed class Report(string label, Dictionary<string, string> machine, i
         if (Ceiling is not null)
         {
             md.AppendLine();
-            md.AppendLine($"Plafond d'AviIndex (§2.3) : {Ceiling}.");
+            md.AppendLine($"Plafond d'AviIndex (§2.3) : {Ceiling.TrimEnd('.')}.");
         }
         return md.ToString();
     }
