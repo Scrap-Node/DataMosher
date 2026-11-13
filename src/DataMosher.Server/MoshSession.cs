@@ -148,7 +148,7 @@ public sealed class MoshSession
         if (added == 0)
             throw new InvalidOperationException("Rien à coller : la copie ne contient que des I-frames.");
 
-        // Le cap RAM borne aussi le rendu : il est tenu en mémoire le temps de l'écrire.
+        // Le cap borne aussi le rendu, réécrit sur disque à chaque changement d'état.
         long rendered = RenderedBytesEstimate(Output()) + added;
         if (rendered > MaxMb * Mb)
         {
@@ -263,11 +263,11 @@ public sealed class MoshSession
     private async Task EnsureMoshedRenderAsync(string hash, CancellationToken ct)
     {
         if (_lastRenderedHash == hash) return;
-        var bytes = AviWriter.Render(Buffer, Script);
-        // Invalidé AVANT d'écrire : une écriture interrompue laisserait sinon un
-        // fichier tronqué que l'ancien hash ferait passer pour à jour.
+        // Invalidé AVANT d'écrire : une écriture interrompue ne doit pas passer
+        // pour à jour. Le rendu s'écrit en flux, sans être tenu en mémoire, et
+        // tout ou rien : l'ancien mosh.avi reste en place jusqu'au dernier octet.
         _lastRenderedHash = null;
-        await File.WriteAllBytesAsync(MoshedAviPath, bytes, ct);
+        await ExportFile.WriteAsync(MoshedAviPath, (stream, c) => AviWriter.WriteAsync(Buffer, Script, stream, c), ct);
         _lastRenderedHash = hash;
     }
 

@@ -293,7 +293,7 @@ public sealed class ApiTests : IAsyncLifetime
         var export = await _client.GetAsync($"/api/videos/{state.Id}/exports/{start.Job.Id}/file");
         Assert.Equal("essai-moshed.avi", export.Content.Headers.ContentDisposition?.FileName?.Trim('"'));
         var session = Store.Get(state.Id)!;
-        Assert.Equal(AviWriter.Render(session.Buffer, session.Script), await export.Content.ReadAsByteArrayAsync());
+        Assert.Equal(await AviRender.ToBytesAsync(session.Buffer, session.Script), await export.Content.ReadAsByteArrayAsync());
     }
 
     [Fact]

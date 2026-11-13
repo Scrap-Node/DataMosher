@@ -53,7 +53,7 @@ public class FfmpegFramesTests
         var opts = new DestructionOptions { Seed = 1, Density = 1.0, BlockSize = 8, Operator = DestructionOperator.Fixed, FixedValue = 0xFF };
         new OperationJournal(buffer).Apply(DestructionEngine.BuildBatch(buffer, opts, mask));
 
-        var rendered = AviWriter.Render(buffer, new SequenceScript());
+        var rendered = AviRender.ToBytes(buffer, new SequenceScript());
         string sourcePath = Path.Combine(Path.GetTempPath(), $"datamosher-src-{Guid.NewGuid():N}.avi");
         string outDir = TempDir();
         try
@@ -88,7 +88,7 @@ public class FfmpegFramesTests
         script.Apply(new RepeatUnit(7, 4));
         script.Apply(new InsertUnits(2, 12, 3, 2, SkipKeyUnits: false)); // un collage, I-frame 15 non comprise
 
-        var rendered = AviWriter.Render(buffer, script);
+        var rendered = AviRender.ToBytes(buffer, script);
         var mapped = MoshSequence.Expand(frames, script);
 
         string sourcePath = Path.Combine(Path.GetTempPath(), $"datamosher-src-{Guid.NewGuid():N}.avi");
