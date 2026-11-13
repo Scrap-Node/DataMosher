@@ -1,0 +1,230 @@
+{
+  "Label": "base",
+  "Host": {
+    "Mod\u00E8le": "MacBook Air",
+    "Identifiant": "Mac16,12",
+    "Puce": "Apple M4",
+    "C\u0153urs": "10 (4 Performance and 6 Efficiency)",
+    "RAM": "16 GB",
+    "macOS": "27.2 (26B123)",
+    ".NET": ".NET 9.0.17"
+  },
+  "CheckpointPasses": [
+    1,
+    10,
+    20
+  ],
+  "MaxGb": 8.5,
+  "Commit": "e488bdf",
+  "CoreCommit": "24c3d18",
+  "Scenarios": [
+    {
+      "File": "/tmp/dgc-bench/bench-256.avi",
+      "Bytes": 268450390,
+      "Frames": 521,
+      "Start": {
+        "LiveBytes": 163568,
+        "HeapBytes": 86176,
+        "FootprintBytes": 24429360
+      },
+      "Load": {
+        "Ms": 183.627,
+        "PeakFootprintDeltaBytes": 771785472,
+        "AllocatedBytes": 537132176
+      },
+      "Loaded": {
+        "LiveBytes": 537140664,
+        "HeapBytes": 537025120,
+        "FootprintBytes": 679773624
+      },
+      "PassMs": [
+        543.603,
+        319.394,
+        246.3554,
+        256.904,
+        199.8662,
+        193.3533,
+        316.092,
+        201.8637,
+        203.8519,
+        222.0733,
+        198.4117,
+        199.9266,
+        199.1706,
+        196.7334,
+        205.9566,
+        198.571,
+        201.134,
+        196.7842,
+        564.3663,
+        213.9689
+      ],
+      "Checkpoints": [
+        {
+          "Passes": 1,
+          "Memory": {
+            "LiveBytes": 786271576,
+            "HeapBytes": 700158424,
+            "FootprintBytes": 853395016
+          },
+          "Export": {
+            "Ms": 648.1397,
+            "PeakFootprintDeltaBytes": 1840072072,
+            "AllocatedBytes": 2120867272
+          },
+          "ExportSkipped": null,
+          "Undo": {
+            "Ms": 9.9714,
+            "PeakFootprintDeltaBytes": 49152,
+            "AllocatedBytes": 960
+          },
+          "Redo": {
+            "Ms": 117.0743,
+            "PeakFootprintDeltaBytes": 1835008,
+            "AllocatedBytes": 65622312
+          }
+        },
+        {
+          "Passes": 10,
+          "Memory": {
+            "LiveBytes": 2207913504,
+            "HeapBytes": 2242985312,
+            "FootprintBytes": 2407516848
+          },
+          "Export": {
+            "Ms": 1120.814,
+            "PeakFootprintDeltaBytes": 1796244824,
+            "AllocatedBytes": 2120903160
+          },
+          "ExportSkipped": null,
+          "Undo": {
+            "Ms": 1031.314,
+            "PeakFootprintDeltaBytes": 2850816,
+            "AllocatedBytes": 589066024
+          },
+          "Redo": {
+            "Ms": 1069.3034,
+            "PeakFootprintDeltaBytes": 0,
+            "AllocatedBytes": 654513336
+          }
+        },
+        {
+          "Passes": 20,
+          "Memory": {
+            "LiveBytes": 3602498728,
+            "HeapBytes": 3690828104,
+            "FootprintBytes": 3869150904
+          },
+          "Export": {
+            "Ms": 807.044,
+            "PeakFootprintDeltaBytes": 1707934992,
+            "AllocatedBytes": 2120877312
+          },
+          "ExportSkipped": null,
+          "Undo": {
+            "Ms": 1995.7903,
+            "PeakFootprintDeltaBytes": 4390912,
+            "AllocatedBytes": 1243136368
+          },
+          "Redo": {
+            "Ms": 2092.6274,
+            "PeakFootprintDeltaBytes": 16384,
+            "AllocatedBytes": 1308636608
+          }
+        }
+      ],
+      "Reset": {
+        "Ms": 39.9166,
+        "PeakFootprintDeltaBytes": 16384,
+        "AllocatedBytes": 1992
+      },
+      "Stopped": null
+    },
+    {
+      "File": "/tmp/dgc-bench/bench-1024.avi",
+      "Bytes": 1048072554,
+      "Frames": 2036,
+      "Start": {
+        "LiveBytes": 163584,
+        "HeapBytes": 86184,
+        "FootprintBytes": 24445720
+      },
+      "Load": {
+        "Ms": 169.6026,
+        "PeakFootprintDeltaBytes": 2332723000,
+        "AllocatedBytes": 2096996840
+      },
+      "Loaded": {
+        "LiveBytes": 2096550136,
+        "HeapBytes": 2096352120,
+        "FootprintBytes": 2240989680
+      },
+      "PassMs": [
+        2230.4337,
+        1934.3205,
+        1789.8585,
+        2015.2876,
+        1830.6534,
+        1813.0797,
+        2257.4533,
+        1796.0442,
+        1798.1325,
+        1830.8347,
+        2141.4764
+      ],
+      "Checkpoints": [
+        {
+          "Passes": 1,
+          "Memory": {
+            "LiveBytes": 2808850512,
+            "HeapBytes": 2644206824,
+            "FootprintBytes": 2800602064
+          },
+          "Export": {
+            "Ms": 6661.2732,
+            "PeakFootprintDeltaBytes": 7332648144,
+            "AllocatedBytes": 8382153872
+          },
+          "ExportSkipped": null,
+          "Undo": {
+            "Ms": 170.4113,
+            "PeakFootprintDeltaBytes": 278552,
+            "AllocatedBytes": 9192
+          },
+          "Redo": {
+            "Ms": 1506.9102,
+            "PeakFootprintDeltaBytes": 5472280,
+            "AllocatedBytes": 255620320
+          }
+        },
+        {
+          "Passes": 10,
+          "Memory": {
+            "LiveBytes": 8515113680,
+            "HeapBytes": 8487408648,
+            "FootprintBytes": 8683478408
+          },
+          "Export": null,
+          "ExportSkipped": "saut\u00E9 : 8281 Mo \u002B un pic attendu de 6993 Mo d\u00E9passeraient la limite",
+          "Undo": {
+            "Ms": 12490.3189,
+            "PeakFootprintDeltaBytes": 32768,
+            "AllocatedBytes": 2299012800
+          },
+          "Redo": {
+            "Ms": 14073.2033,
+            "PeakFootprintDeltaBytes": 0,
+            "AllocatedBytes": 2554551976
+          }
+        }
+      ],
+      "Reset": {
+        "Ms": 184.816,
+        "PeakFootprintDeltaBytes": 114688,
+        "AllocatedBytes": 9104
+      },
+      "Stopped": "arr\u00EAt\u00E9 avant la passe 12 : empreinte de 8835 Mo, au-del\u00E0 de la limite de 8704 Mo"
+    }
+  ],
+  "Ceiling": "AVI de 1088 Mo refus\u00E9 : AVI OpenDML (multi-segments) non pris en charge."
+}
