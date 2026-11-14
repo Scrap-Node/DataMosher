@@ -298,8 +298,16 @@ internal static class DataMosherApi
                 BitRotate = Math.Clamp(req.BitRotate, 1, 7),
                 MaxShiftBlocks = Math.Clamp(req.MaxShiftBlocks, 1, 64),
             };
-            var batch = s.Destroy(req.Scope, req.Frame, options);
-            return Task.FromResult(Results.Ok(new ActionResult(batch is not null, State(s))));
+            try
+            {
+                var batch = s.Destroy(req.Scope, req.Frame, options);
+                return Task.FromResult(Results.Ok(new ActionResult(batch is not null, State(s))));
+            }
+            catch (Exception ex) when (ex is DiskBudgetExceededException or IOException)
+            {
+                // hors budget, ou la fusion des passes les plus anciennes a échoué : rien n'a changé
+                return Task.FromResult(Refused(ex.Message));
+            }
         });
 
     private static Task<IResult> JournalStepAsync(string id, string step, MoshSessionStore store, CancellationToken ct) =>
@@ -317,7 +325,7 @@ internal static class DataMosherApi
                 case "reset":
                     // remet aussi les octets à l'original : un historique vide
                     // sur un buffer encore bendé mentirait
-                    changed = s.Journal.CanUndo;
+                    changed = s.Journal.CanUndo || s.Journal.MergedPasses > 0;
                     s.Journal.ResetAll();
                     break;
                 default:

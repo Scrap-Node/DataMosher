@@ -36,7 +36,7 @@ public sealed class MoshSession : IDisposable
 
     public MoshSession(
         string id, string directory, string fileName, FileBuffer buffer, IReadOnlyList<VideoFrame> frames,
-        string sourceAviPath, int maxMb, double fps, FfmpegRunner runner)
+        string sourceAviPath, int maxMb, double fps, FfmpegRunner runner, int maxUndoSteps = 20)
     {
         Id = id;
         Directory = directory;
@@ -46,7 +46,12 @@ public sealed class MoshSession : IDisposable
         SourceAviPath = sourceAviPath;
         MaxMb = maxMb;
         _runner = runner;
-        Journal = new OperationJournal(buffer);
+        // au-delà de maxUndoSteps passes (D7), les plus anciennes fusionnent, leurs frames touchées comprises
+        Journal = new OperationJournal(buffer, new JournalOptions
+        {
+            MaxUndoSteps = maxUndoSteps,
+            MergeAppData = BentFrames.Merger(frames.Count),
+        });
         Bent = new bool[frames.Count];
         Fps = fps;
         _origCache = new FrameCache(Path.Combine(directory, "cache-orig"));
@@ -87,12 +92,15 @@ public sealed class MoshSession : IDisposable
     /// <summary>
     /// Les passes en vigueur, par leur numéro (<see cref="DestructionBatch.Id"/>,
     /// donné par le journal) : annuler puis rétablir garde le numéro, donc
-    /// revenir à un état déjà rendu retrouve sa clé de cache.
+    /// revenir à un état déjà rendu retrouve sa clé de cache. Les passes
+    /// fusionnées comptent par la dernière d'entre elles : une base seule,
+    /// toutes les passes annulables annulées, n'est pas l'original.
     /// </summary>
     private string JournalHash()
     {
-        if (!Journal.CanUndo) return "0";
-        string text = string.Join('|', Journal.History.Select(b => b.Id.ToString(CultureInfo.InvariantCulture)));
+        if (!Journal.CanUndo && Journal.LastMergedId == 0) return "0";
+        string text = Journal.LastMergedId.ToString(CultureInfo.InvariantCulture) + ":" +
+                      string.Join('|', Journal.History.Select(b => b.Id.ToString(CultureInfo.InvariantCulture)));
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)))[..16];
     }
 
@@ -205,12 +213,13 @@ public sealed class MoshSession : IDisposable
     /// <summary>
     /// Après un annuler, un rétablir ou un retour à l'original, les marques se
     /// refont depuis l'historique restant : l'union des frames touchées par
-    /// chaque passe en vigueur, rangées avec elle. Un annuler peut retirer la
-    /// seule marque d'une frame.
+    /// chaque passe en vigueur, rangées avec elle, et par les passes
+    /// fusionnées, rangées avec la base. Un annuler peut retirer la seule
+    /// marque d'une frame.
     /// </summary>
     public void RecomputeBent()
     {
-        var marks = new bool[Frames.Count];
+        var marks = Journal.MergedAppData is { } merged ? BentFrames.Decode(merged, Frames.Count) : new bool[Frames.Count];
         foreach (var pass in Journal.History)
         {
             if (pass.AppData is { } data) BentFrames.Union(marks, BentFrames.Decode(data, Frames.Count));

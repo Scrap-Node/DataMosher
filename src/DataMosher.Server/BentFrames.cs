@@ -50,7 +50,19 @@ internal static class BentFrames
         return marks;
     }
 
-    /// <summary>Ajoute à <paramref name="into"/> les frames de <paramref name="marks"/> : la fusion de deux AppData, au lot 3.</summary>
+    /// <summary>
+    /// La fusion des AppData de passes qui entrent dans la base du journal
+    /// (spec §7) : l'union de leurs bitsets. Une passe sans AppData n'ajoute rien.
+    /// </summary>
+    public static Func<IReadOnlyList<string?>, string?> Merger(int frames) => data =>
+    {
+        var marks = new bool[frames];
+        foreach (var item in data)
+            if (item is not null) Union(marks, Decode(item, frames));
+        return Encode(marks);
+    };
+
+    /// <summary>Ajoute à <paramref name="into"/> les frames de <paramref name="marks"/>.</summary>
     public static void Union(bool[] into, bool[] marks)
     {
         for (int i = 0; i < into.Length && i < marks.Length; i++)

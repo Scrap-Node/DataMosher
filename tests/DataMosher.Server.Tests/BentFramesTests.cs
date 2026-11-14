@@ -73,6 +73,49 @@ public sealed class BentFramesTests
     }
 
     [Fact]
+    public void Merged_Passes_Keep_Their_Marks_And_A_Render_Key_Of_Their_Own()
+    {
+        var rng = new Random(5);
+        var frames = Frames(50, rng, minLength: 100);
+        long end = frames[^1].Offset + 8 + frames[^1].Length + 100;
+        string dir = Directory.CreateTempSubdirectory("dgc-bent-").FullName;
+        try
+        {
+            // une seule passe annulable : la précédente fusionne à chaque passe (spec §7)
+            using var session = new MoshSession("merged", dir, "x.avi", FileBuffer.FromBytes("x.avi", new byte[end]), frames,
+                Path.Combine(dir, "source.avi"), 200, 25, new FfmpegRunner("ffmpeg", "ffprobe"), maxUndoSteps: 1);
+            var options = new DestructionOptions { Seed = 1, Density = 1, BlockSize = 16, Operator = DestructionOperator.Fixed, FixedValue = 9 };
+            string untouched = session.CombinedHash();
+
+            session.Destroy(FrameScope.CurrentFrame, 3, options);
+            session.Destroy(FrameScope.CurrentFrame, 20, options);
+            session.Destroy(FrameScope.CurrentFrame, 30, options);
+            Assert.Equal(2, session.Journal.MergedPasses);
+            Assert.Equal([3, 20, 30], Marked(session));
+
+            // la base garde les frames des passes fusionnées, par l'union de leurs AppData
+            session.Journal.Undo();
+            session.RecomputeBent();
+            Assert.False(session.Journal.CanUndo);
+            Assert.Equal([3, 20], Marked(session));
+            // la base seule n'est pas l'original : le rendu moshé a sa propre clé
+            Assert.NotEqual(untouched, session.CombinedHash());
+
+            session.Journal.ResetAll();
+            session.RecomputeBent();
+            Assert.Empty(Marked(session));
+            Assert.Equal(untouched, session.CombinedHash());
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    private static int[] Marked(MoshSession session) =>
+        session.Bent.Select((b, i) => (b, i)).Where(x => x.b).Select(x => x.i).ToArray();
+
+    [Fact]
     public void Undo_And_Redo_Rebuild_The_Marks_From_The_Passes()
     {
         var rng = new Random(5);
