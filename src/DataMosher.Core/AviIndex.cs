@@ -84,9 +84,17 @@ public static class AviIndex
     internal const uint AviifKeyframe = 0x10;
     private static readonly byte[] VopStartCode = [0x00, 0x00, 0x01, 0xB6];
 
-    public static IReadOnlyList<VideoFrame> Parse(FileBuffer buffer)
+    /// <summary>Les frames de l'état courant du buffer.</summary>
+    public static IReadOnlyList<VideoFrame> Parse(FileBuffer buffer) => Parse(buffer.CurrentView);
+
+    /// <summary>
+    /// Les frames d'un état du fichier. Seuls sont lus les en-têtes de chunk,
+    /// l'index "idx1" et le début de chaque frame, jusqu'à son en-tête VOP :
+    /// jamais le fichier entier.
+    /// </summary>
+    public static IReadOnlyList<VideoFrame> Parse(ByteView data)
     {
-        var data = buffer.Current;
+        ArgumentNullException.ThrowIfNull(data);
 
         IReadOnlyList<RiffChunk> chunks;
         try
@@ -151,8 +159,7 @@ public static class AviIndex
                     $"Le chunk vidéo à l'offset {chunk.Start} n'a pas d'entrée correspondante dans 'idx1'.");
             }
 
-            var payload = data.Slice(chunk.DataStart, chunk.DataSize);
-            var vop = ReadVop(payload)
+            var vop = ReadVop(data, chunk.DataStart, chunk.DataSize)
                 ?? throw new AviFormatException($"Frame {i} (offset {chunk.Start}) : aucun en-tête VOP (00 00 01 B6) trouvé.");
             var (vopType, vopOffset) = vop;
 
@@ -188,9 +195,12 @@ public static class AviIndex
     /// 40000 µs/frame → 25,000 fps exactement, donc pas besoin d'un
     /// aller-retour <c>ffprobe</c> pour une valeur déjà dans le fichier.
     /// </summary>
-    public static double ReadFrameRate(FileBuffer buffer)
+    public static double ReadFrameRate(FileBuffer buffer) => ReadFrameRate(buffer.CurrentView);
+
+    /// <inheritdoc cref="ReadFrameRate(FileBuffer)"/>
+    public static double ReadFrameRate(ByteView data)
     {
-        var data = buffer.Current;
+        ArgumentNullException.ThrowIfNull(data);
         IReadOnlyList<RiffChunk> chunks;
         try
         {
@@ -204,8 +214,9 @@ public static class AviIndex
         var avih = chunks.FirstOrDefault(c => c.Id == "avih")
             ?? throw new AviFormatException("Aucun chunk 'avih' trouvé.");
 
-        uint microSecPerFrame = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(
-            data.Slice(avih.DataStart, 4));
+        Span<byte> field = stackalloc byte[4];
+        data.Read(avih.DataStart, field);
+        uint microSecPerFrame = BinaryPrimitives.ReadUInt32LittleEndian(field);
 
         return microSecPerFrame == 0 ? FallbackFps : 1_000_000.0 / microSecPerFrame;
     }
@@ -221,16 +232,20 @@ public static class AviIndex
     /// <summary>Drapeau AVIIF_KEYFRAME de chaque enregistrement idx1 (16
     /// octets : FourCC, drapeaux, offset, taille), indexé par l'offset
     /// ABSOLU — dans le fichier — du chunk qu'il décrit.</summary>
-    private static Dictionary<int, bool> ParseIdx1(ReadOnlySpan<byte> data, RiffChunk idx1, int moviFourCcPos)
+    private static Dictionary<int, bool> ParseIdx1(ByteView data, RiffChunk idx1, int moviFourCcPos)
     {
         if (idx1.DataSize % 16 != 0)
             throw new AviFormatException($"'idx1' a une taille ({idx1.DataSize}) qui n'est pas un multiple de 16.");
 
         var result = new Dictionary<int, bool>();
         int count = idx1.DataSize / 16;
+        // lu par paquets de 4 096 entrées (64 Kio), l'index ayant une entrée par chunk
+        var block = new byte[16 * Math.Min(count, 4096)];
         for (int i = 0; i < count; i++)
         {
-            var record = data.Slice(idx1.DataStart + i * 16, 16);
+            int inBlock = i % 4096;
+            if (inBlock == 0) data.Read(idx1.DataStart + (long)i * 16, block.AsSpan(0, 16 * Math.Min(count - i, 4096)));
+            var record = block.AsSpan(inBlock * 16, 16);
             uint flags = BinaryPrimitives.ReadUInt32LittleEndian(record.Slice(4, 4));
             uint relOffset = BinaryPrimitives.ReadUInt32LittleEndian(record.Slice(8, 4));
 
@@ -251,12 +266,38 @@ public static class AviIndex
     /// P-frame ordinaire, positif pour une I-frame précédée des en-têtes
     /// VOL/VOS), dont <see cref="VideoFrame.VopOffset"/> a besoin pour
     /// savoir jusqu'où protéger le début du payload.</summary>
-    private static (FrameType Type, int Offset)? ReadVop(ReadOnlySpan<byte> payload)
+    private static (FrameType Type, int Offset)? ReadVop(ByteView data, int payloadStart, int payloadLength)
     {
-        int idx = payload.IndexOf(VopStartCode);
-        if (idx < 0 || idx + 4 >= payload.Length) return null;
-        byte codingByte = payload[idx + 4];
-        int codingType = (codingByte >> 6) & 0b11;
+        int idx = IndexOfVop(data, payloadStart, payloadLength);
+        if (idx < 0 || idx + 4 >= payloadLength) return null;
+        Span<byte> codingByte = stackalloc byte[1];
+        data.Read(payloadStart + idx + 4, codingByte);
+        int codingType = (codingByte[0] >> 6) & 0b11;
         return ((FrameType)codingType, idx);
+    }
+
+    /// <summary>Taille des lectures qui cherchent l'en-tête VOP : il est au tout début d'une
+    /// P-frame, et après quelques dizaines d'octets d'en-têtes VOL/VOS pour une I-frame.</summary>
+    internal const int VopSearchWindow = 4096;
+
+    /// <summary>
+    /// Première position du code de démarrage VOP dans la charge utile, ou -1 :
+    /// la même que <c>IndexOf</c> sur toute la charge utile, en ne la lisant que
+    /// jusqu'au code, par fenêtres qui se chevauchent de 3 octets.
+    /// </summary>
+    internal static int IndexOfVop(ByteView data, int payloadStart, int payloadLength)
+    {
+        int overlap = VopStartCode.Length - 1;
+        var window = new byte[Math.Min(payloadLength, VopSearchWindow)];
+        for (int from = 0; from < payloadLength;)
+        {
+            int n = Math.Min(window.Length, payloadLength - from);
+            data.Read(payloadStart + from, window.AsSpan(0, n));
+            int at = window.AsSpan(0, n).IndexOf(VopStartCode);
+            if (at >= 0) return from + at;
+            if (from + n >= payloadLength) break;
+            from += Math.Max(1, n - overlap);
+        }
+        return -1;
     }
 }

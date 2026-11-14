@@ -94,8 +94,9 @@ public static class AviWriter
     /// </summary>
     private static RenderPlan Plan(FileBuffer source, SequenceScript script)
     {
-        var data = source.Current;
+        var data = source.CurrentView;
         var chunks = Riff.Walk(data, 0, data.Length);
+        int length = (int)data.Length; // offsets RIFF sur 32 bits jusqu'au lot 2 de DataGlitchCore#7
 
         var moviList = chunks.FirstOrDefault(c => c.ListType == "movi")
             ?? throw new AviFormatException("Aucun LIST 'movi' trouvé.");
@@ -104,8 +105,6 @@ public static class AviWriter
         var avih = chunks.FirstOrDefault(c => c.Id == "avih")
             ?? throw new AviFormatException("Aucun chunk 'avih' trouvé.");
 
-        // Boucles explicites plutôt que du LINQ ici : "data" est un
-        // ReadOnlySpan<byte> (ref struct), qu'un lambda ne peut pas capturer.
         RiffChunk? videoStrh = null;
         bool hasAudio = false;
         foreach (var c in chunks)
@@ -142,8 +141,8 @@ public static class AviWriter
         long idx1Chunk = 8 + records + (records & 1);
 
         // les trois plages recopiées, avec les bornes qu'avaient leurs tranches data[a..b]
-        int between = RangeLength(data.Length, moviList.NextStart, idx1.Start);
-        int tail = RangeLength(data.Length, idx1.NextStart, data.Length);
+        int between = RangeLength(length, moviList.NextStart, idx1.Start);
+        int tail = RangeLength(length, idx1.NextStart, length);
         long total = moviList.Start + moviChunk + between + idx1Chunk + tail;
         if (total - 8 > uint.MaxValue)
             throw new AviFormatException("Le rendu dépasserait 4 Gio, la taille maximale d'un AVI sans OpenDML.");
@@ -173,8 +172,12 @@ public static class AviWriter
         return end - start;
     }
 
-    private static string ReadFourCc(ReadOnlySpan<byte> data, int pos) =>
-        Encoding.ASCII.GetString(data.Slice(pos, 4));
+    private static string ReadFourCc(ByteView data, int pos)
+    {
+        Span<byte> fourCc = stackalloc byte[4];
+        data.Read(pos, fourCc);
+        return Encoding.ASCII.GetString(fourCc);
+    }
 
     private sealed record RenderPlan(
         int MoviStart,
@@ -282,9 +285,9 @@ public static class AviWriter
             }
         }
 
-        // hors des méthodes async : un ReadOnlySpan n'y survit pas à un await
+        // hors des méthodes async : un Span n'y survit pas à un await
         private static void CopySource(FileBuffer source, int offset, Span<byte> destination) =>
-            source.Current.Slice(offset, destination.Length).CopyTo(destination);
+            source.CurrentView.Read(offset, destination);
 
         public void Dispose()
         {

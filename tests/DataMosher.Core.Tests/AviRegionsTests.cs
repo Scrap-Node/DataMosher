@@ -129,7 +129,7 @@ public class AviRegionsTests
         var opts = new DestructionOptions { Seed = 1, Density = 1.0, BlockSize = 8, Operator = DestructionOperator.Xor, XorMask = 0xAA };
         new OperationJournal(buffer).Apply(DestructionEngine.BuildBatch(buffer, opts, mask));
 
-        var current = buffer.Current.ToArray();
+        var current = buffer.CurrentView.ReadAll();
         var destructible = new bool[original.Length];
         foreach (var r in mask.Regions)
             for (int b = r.Start; b < r.End; b++) destructible[b] = true;

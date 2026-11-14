@@ -20,7 +20,7 @@ public class FfmpegImportTests
 
             Assert.Equal(20, frames.Count);
             Assert.Contains(frames, f => f.IsKeyframe); // au moins une I-frame, cohérent avec GopSize=5
-            Assert.Equal("", AviFixtures.DecodeErrors(buffer.Current.ToArray()));
+            Assert.Equal("", AviFixtures.DecodeErrors(buffer.CurrentView.ReadAll()));
         }
         finally
         {

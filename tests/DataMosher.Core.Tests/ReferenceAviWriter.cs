@@ -11,12 +11,14 @@ namespace DataMosher.Core.Tests;
 // l'identique (spec dataglitchcore-buffer, §11 et §13.2). Il tient tout le
 // rendu en mémoire, environ trois fois la taille de l'AVI : c'est ce que le
 // rendu en flux supprime, et pourquoi il ne vit plus que dans les tests.
+// Seule sa lecture du buffer change : l'état courant lu en entier par la
+// vue, les spans du buffer étant retirés en DataGlitchCore 0.4.0.
 
 internal static class ReferenceAviWriter
 {
     public static byte[] Render(FileBuffer source, SequenceScript script)
     {
-        var data = source.Current;
+        ReadOnlySpan<byte> data = source.CurrentView.ReadAll();
         var chunks = Riff.Walk(data, 0, data.Length);
 
         var moviList = chunks.FirstOrDefault(c => c.ListType == "movi")
