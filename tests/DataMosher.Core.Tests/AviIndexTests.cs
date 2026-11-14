@@ -106,7 +106,7 @@ public class AviIndexTests
         // englobant pour que l'enveloppe reste cohérente avec la troncature
         // — sinon Riff.Walk lèverait lui-même pour débordement, avant même
         // d'atteindre la vérification "idx1 absent" qu'on veut isoler ici.
-        var truncated = bytes[..idx1.Start];
+        var truncated = bytes[..(int)idx1.Start];
         uint newRiffSize = (uint)(truncated.Length - 8);
         BitConverter.GetBytes(newRiffSize).CopyTo(truncated, 4);
 
@@ -128,7 +128,7 @@ public class AviIndexTests
         // le chunk vidéo qu'il décrivait à l'origine n'a alors plus aucune
         // entrée idx1 qui lui corresponde.
         var mutated = (byte[])bytes.Clone();
-        int offsetField = idx1.DataStart + 8; // FourCC(4) + flags(4), puis offset
+        int offsetField = (int)idx1.DataStart + 8; // FourCC(4) + flags(4), puis offset
         uint original = BitConverter.ToUInt32(mutated, offsetField);
         BitConverter.GetBytes(original + 1).CopyTo(mutated, offsetField);
 
@@ -152,8 +152,8 @@ public class AviIndexTests
         // faible du champ (little-endian) suffit à échanger tout le
         // drapeau.
         var mutated = (byte[])bytes.Clone();
-        int flags0 = idx1.DataStart + 4;
-        int flags1 = idx1.DataStart + 16 + 4;
+        int flags0 = (int)idx1.DataStart + 4;
+        int flags1 = (int)idx1.DataStart + 16 + 4;
         (mutated[flags0], mutated[flags1]) = (mutated[flags1], mutated[flags0]);
 
         var buffer = FileBuffer.FromBytes("x.avi", mutated);

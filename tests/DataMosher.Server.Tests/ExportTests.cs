@@ -143,7 +143,7 @@ public sealed class ExportTests : IAsyncLifetime
         Assert.Equal(expected, job.Path);
         Assert.Equal(".avi", _dialog.Type?.Extension);
         var session = Store.Get(id)!;
-        Assert.Equal(AviWriter.Render(session.Buffer, session.Script), File.ReadAllBytes(expected));
+        Assert.Equal(await AviRender.ToBytesAsync(session.Buffer, session.Script), File.ReadAllBytes(expected));
     }
 
     [Fact]

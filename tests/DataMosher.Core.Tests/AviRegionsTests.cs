@@ -69,16 +69,16 @@ public class AviRegionsTests
 
         var destructible = new bool[bytes.Length];
         foreach (var r in mask.Regions)
-            for (int b = r.Start; b < r.End; b++) destructible[b] = true;
+            for (long b = r.Start; b < r.End; b++) destructible[b] = true;
 
         foreach (var chunk in chunks.Where(c => c.Id is "00dc" or "00db"))
         {
-            for (int b = chunk.Start; b < chunk.Start + 8; b++)
+            for (long b = chunk.Start; b < chunk.Start + 8; b++)
                 Assert.False(destructible[b], $"octet {b} (entête du chunk {chunk.Id}@{chunk.Start}) marqué destructible");
         }
         foreach (var frame in frames)
         {
-            for (int b = frame.PayloadStart; b < frame.DestroyableStart; b++)
+            for (long b = frame.PayloadStart; b < frame.DestroyableStart; b++)
                 Assert.False(destructible[b], $"octet {b} (préfixe VOP protégé de la frame {frame.Number}) marqué destructible");
         }
     }
@@ -129,10 +129,10 @@ public class AviRegionsTests
         var opts = new DestructionOptions { Seed = 1, Density = 1.0, BlockSize = 8, Operator = DestructionOperator.Xor, XorMask = 0xAA };
         new OperationJournal(buffer).Apply(DestructionEngine.BuildBatch(buffer, opts, mask));
 
-        var current = buffer.Current.ToArray();
+        var current = buffer.Current.ReadAll();
         var destructible = new bool[original.Length];
         foreach (var r in mask.Regions)
-            for (int b = r.Start; b < r.End; b++) destructible[b] = true;
+            for (long b = r.Start; b < r.End; b++) destructible[b] = true;
 
         for (int i = 0; i < original.Length; i++)
         {
@@ -150,7 +150,7 @@ public class AviRegionsTests
         var opts = new DestructionOptions { Seed = 1, Density = 1.0, BlockSize = 8, Operator = DestructionOperator.Fixed, FixedValue = 0xFF };
         new OperationJournal(buffer).Apply(DestructionEngine.BuildBatch(buffer, opts, mask));
 
-        var output = AviWriter.Render(buffer, new SequenceScript()); // script vide : juste reconstruire
+        var output = AviRender.ToBytes(buffer, new SequenceScript()); // script vide : juste reconstruire
 
         var reparsed = AviIndex.Parse(FileBuffer.FromBytes("out.avi", output));
         Assert.Equal(20, reparsed.Count);
@@ -176,7 +176,7 @@ public class AviRegionsTests
         var opts = new DestructionOptions { Seed = seed, Density = 1.0, BlockSize = 8, Operator = DestructionOperator.Fixed, FixedValue = 0xFF };
         new OperationJournal(buffer).Apply(DestructionEngine.BuildBatch(buffer, opts, mask));
 
-        var output = AviWriter.Render(buffer, new SequenceScript());
+        var output = AviRender.ToBytes(buffer, new SequenceScript());
         var report = AviFixtures.Decode(output);
 
         // Le décodeur ne renonce pas...
@@ -195,7 +195,7 @@ public class AviRegionsTests
         var frames = AviIndex.Parse(buffer);
 
         // P-frames seulement : bender une I-frame la ferait déjà échouer au
-        // ré-analyse qu'AviWriter.Render fait en interne — pas une
+        // ré-analyse qu'AviWriter fait en interne — pas une
         // limitation de ce test, juste un scénario réaliste (v1 ne
         // recommande de bender les I-frames qu'à densité modérée).
         var mask = AviRegions.Build(frames, FrameScope.InterFramesOnly);
@@ -205,7 +205,7 @@ public class AviRegionsTests
         var script = new SequenceScript();
         script.Apply(new DeleteUnit(5)); // une I-frame, en plus de la destruction d'octets
 
-        var output = AviWriter.Render(buffer, script);
+        var output = AviRender.ToBytes(buffer, script);
         var reparsed = AviIndex.Parse(FileBuffer.FromBytes("out.avi", output));
         var report = AviFixtures.Decode(output);
 

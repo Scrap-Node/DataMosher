@@ -27,7 +27,7 @@
       </dl>
       @if (state.truncated) {
         <scrap-callout tone="warning"
-          >Tronqué au cap RAM ({{ state.maxMb }}&nbsp;Mo).</scrap-callout
+          >Tronqué à la taille maximale ({{ state.maxMb }}&nbsp;Mo).</scrap-callout
         >
       }
     }
@@ -36,7 +36,7 @@
     <p class="note">GOP court&nbsp;: plus d'I-frames, donc plus de matière à mosher.</p>
 
     <scrap-slider
-      label="Cap RAM"
+      label="Taille maximale du rendu"
       showValue
       unit="Mo"
       [min]="50"
@@ -45,9 +45,8 @@
       [(value)]="ws.maxMb"
     />
     <p class="note">
-      S'applique au prochain import. Coût mémoire réel&nbsp;: le double du cap (original et version
-      moshée), sur l'AVI issu de la conversion, pas sur le fichier importé. Au-delà du cap, l'import
-      est refusé&nbsp;: un AVI coupé perd son index de frames.
+      S'applique au prochain import. Un collage qui ferait dépasser cette taille au rendu moshé est
+      refusé. La vidéo est lue sur le disque&nbsp;: sa taille ne coûte plus de mémoire.
     </p>
   </details>
 

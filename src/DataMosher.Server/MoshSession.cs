@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using DataGlitchCore.Core;
@@ -15,7 +14,7 @@ namespace DataMosher.Server;
 /// <see cref="Gate"/> : rendu de l'AVI moshé et extractions ffmpeg ne doivent
 /// jamais se croiser.
 /// </summary>
-public sealed class MoshSession
+public sealed class MoshSession : IDisposable
 {
     /// <summary>
     /// Au-delà de ce nombre de frames de sortie, seule une fenêtre centrée sur
@@ -33,16 +32,11 @@ public sealed class MoshSession
     private readonly FrameCache _origCache;
     private readonly FrameCache _moshCache;
 
-    // Identité de chaque passe, attribuée une fois pour toutes : annuler et
-    // rétablir remettent en jeu les mêmes objets, donc revenir à un état déjà
-    // rendu retrouve sa clé de cache.
-    private readonly ConditionalWeakTable<DestructionBatch, string> _batchIds = new();
-    private long _batchSeq;
     private string? _lastRenderedHash;
 
     public MoshSession(
         string id, string directory, string fileName, FileBuffer buffer, IReadOnlyList<VideoFrame> frames,
-        string sourceAviPath, int maxMb, double fps, FfmpegRunner runner)
+        string sourceAviPath, int maxMb, double fps, FfmpegRunner runner, int maxUndoSteps = 20)
     {
         Id = id;
         Directory = directory;
@@ -52,7 +46,12 @@ public sealed class MoshSession
         SourceAviPath = sourceAviPath;
         MaxMb = maxMb;
         _runner = runner;
-        Journal = new OperationJournal(buffer);
+        // au-delà de maxUndoSteps passes (D7), les plus anciennes fusionnent, leurs frames touchées comprises
+        Journal = new OperationJournal(buffer, new JournalOptions
+        {
+            MaxUndoSteps = maxUndoSteps,
+            MergeAppData = BentFrames.Merger(frames.Count),
+        });
         Bent = new bool[frames.Count];
         Fps = fps;
         _origCache = new FrameCache(Path.Combine(directory, "cache-orig"));
@@ -90,15 +89,20 @@ public sealed class MoshSession
     /// </summary>
     public string CombinedHash() => $"{Script.ComputeHash()}-{JournalHash()}";
 
+    /// <summary>
+    /// Les passes en vigueur, par leur numéro (<see cref="DestructionBatch.Id"/>,
+    /// donné par le journal) : annuler puis rétablir garde le numéro, donc
+    /// revenir à un état déjà rendu retrouve sa clé de cache. Les passes
+    /// fusionnées comptent par la dernière d'entre elles : une base seule,
+    /// toutes les passes annulables annulées, n'est pas l'original.
+    /// </summary>
     private string JournalHash()
     {
-        if (!Journal.CanUndo) return "0";
-        string text = string.Join('|', Journal.History.Select(BatchId));
+        if (!Journal.CanUndo && Journal.LastMergedId == 0) return "0";
+        string text = Journal.LastMergedId.ToString(CultureInfo.InvariantCulture) + ":" +
+                      string.Join('|', Journal.History.Select(b => b.Id.ToString(CultureInfo.InvariantCulture)));
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)))[..16];
     }
-
-    private string BatchId(DestructionBatch batch) =>
-        _batchIds.GetValue(batch, _ => (++_batchSeq).ToString(CultureInfo.InvariantCulture));
 
     // ---------- montage ----------
 
@@ -137,7 +141,7 @@ public sealed class MoshSession
     /// les I-frames de la plage restent de côté, et seul le mouvement voyage.
     /// </summary>
     /// <exception cref="InvalidOperationException">Rien à coller (que des
-    /// I-frames sans elles), ou un rendu qui dépasserait le cap RAM.</exception>
+    /// I-frames sans elles), ou un rendu qui dépasserait la taille maximale.</exception>
     public bool Paste(int after, int first, int count, int times, bool pFramesOnly)
     {
         if (!IsFrame(after) || !IsFrame(first) || count < 1 || first + count > Frames.Count) return false;
@@ -148,12 +152,12 @@ public sealed class MoshSession
         if (added == 0)
             throw new InvalidOperationException("Rien à coller : la copie ne contient que des I-frames.");
 
-        // Le cap RAM borne aussi le rendu : il est tenu en mémoire le temps de l'écrire.
+        // Le cap borne aussi le rendu, réécrit sur disque à chaque changement d'état.
         long rendered = RenderedBytesEstimate(Output()) + added;
         if (rendered > MaxMb * Mb)
         {
             throw new InvalidOperationException(
-                $"Collage refusé : le rendu passerait à {rendered / (double)Mb:0} Mo, au-delà du cap RAM ({MaxMb} Mo). " +
+                $"Collage refusé : le rendu passerait à {rendered / (double)Mb:0} Mo, au-delà de la taille maximale ({MaxMb} Mo). " +
                 "Colle moins de frames, ou moins de fois.");
         }
 
@@ -182,42 +186,45 @@ public sealed class MoshSession
     /// Taille de bloc réellement appliquée : le moteur la relève au minimum utile
     /// de l'opérateur, en deçà duquel il ne changerait aucun octet.
     /// </summary>
+    /// <summary>Le fichier importé dépassait la taille maximale et a été coupé ; jamais pour un AVI, refusé plutôt.</summary>
+    public bool Truncated => false;
+
     public static int EffectiveBlockSize(DestructionOperator op, int blockSize) =>
         Math.Max(DestructionEngine.MinBlockSize(op), Math.Clamp(blockSize, 1, 512));
 
     public DestructionMask Mask(FrameScope scope, int frame) => AviRegions.Build(Frames, scope, frame);
 
-    public DestructionBatch? Destroy(FrameScope scope, int frame, DestructionOptions options)
+    public PassInfo? Destroy(FrameScope scope, int frame, DestructionOptions options)
     {
         var mask = Mask(scope, frame);
         if (mask.Regions.Count == 0) return null;
-        var batch = DestructionEngine.BuildBatch(Buffer, options, mask);
+        // une passe sans écriture n'est pas appliquée : using supprime alors son segment
+        using var batch = DestructionEngine.BuildBatch(Buffer, options, mask);
         if (batch.EditCount == 0) return null;
-        Journal.Apply(batch);
-        MarkBent(Bent, batch);
-        return batch;
+
+        // les frames touchées voyagent avec la passe (AppData) : annuler, rétablir
+        // ou rouvrir les retrouve sans relire aucun segment
+        var touched = BentFrames.Touched(Frames, batch.Runs());
+        var info = Journal.Apply(batch, BentFrames.Encode(touched));
+        BentFrames.Union(Bent, touched);
+        return info;
     }
 
     /// <summary>
     /// Après un annuler, un rétablir ou un retour à l'original, les marques se
-    /// refont depuis l'historique restant : un annuler peut retirer la seule
+    /// refont depuis l'historique restant : l'union des frames touchées par
+    /// chaque passe en vigueur, rangées avec elle, et par les passes
+    /// fusionnées, rangées avec la base. Un annuler peut retirer la seule
     /// marque d'une frame.
     /// </summary>
     public void RecomputeBent()
     {
-        var marks = new bool[Frames.Count];
-        foreach (var batch in Journal.History) MarkBent(marks, batch);
-        Bent = marks;
-    }
-
-    private void MarkBent(bool[] marks, DestructionBatch batch)
-    {
-        foreach (var edit in batch.Edits)
+        var marks = Journal.MergedAppData is { } merged ? BentFrames.Decode(merged, Frames.Count) : new bool[Frames.Count];
+        foreach (var pass in Journal.History)
         {
-            var owner = Frames.FirstOrDefault(f =>
-                edit.Offset >= f.DestroyableStart && edit.Offset < f.DestroyableStart + f.DestroyableLength);
-            if (owner is not null) marks[owner.Number] = true;
+            if (pass.AppData is { } data) BentFrames.Union(marks, BentFrames.Decode(data, Frames.Count));
         }
+        Bent = marks;
     }
 
     // ---------- aperçus ----------
@@ -263,11 +270,11 @@ public sealed class MoshSession
     private async Task EnsureMoshedRenderAsync(string hash, CancellationToken ct)
     {
         if (_lastRenderedHash == hash) return;
-        var bytes = AviWriter.Render(Buffer, Script);
-        // Invalidé AVANT d'écrire : une écriture interrompue laisserait sinon un
-        // fichier tronqué que l'ancien hash ferait passer pour à jour.
+        // Invalidé AVANT d'écrire : une écriture interrompue ne doit pas passer
+        // pour à jour. Le rendu s'écrit en flux, sans être tenu en mémoire, et
+        // tout ou rien : l'ancien mosh.avi reste en place jusqu'au dernier octet.
         _lastRenderedHash = null;
-        await File.WriteAllBytesAsync(MoshedAviPath, bytes, ct);
+        await ExportFile.WriteAsync(MoshedAviPath, (stream, c) => AviWriter.WriteAsync(Buffer, Script, stream, c), ct);
         _lastRenderedHash = hash;
     }
 
@@ -430,4 +437,7 @@ public sealed class MoshSession
     }
 
     private bool IsFrame(int frame) => frame >= 0 && frame < Frames.Count;
+
+    /// <summary>Lâche les fichiers ouverts du buffer ; le dossier, lui, part avec le store.</summary>
+    public void Dispose() => Buffer.Dispose();
 }

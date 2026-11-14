@@ -159,7 +159,7 @@ public sealed class ApiTests : IAsyncLifetime
 
         var tooBig = await _client.PostAsync($"{video}/frames/5/paste?first=0&count=40&times=40", null);
         Assert.Equal(HttpStatusCode.BadRequest, tooBig.StatusCode);
-        Assert.Contains("cap RAM", await DetailAsync(tooBig));
+        Assert.Contains("taille maximale", await DetailAsync(tooBig));
 
         var after = await _client.GetFromJsonAsync<MoshStateDto>(video, Json);
         Assert.Equal(0, after!.Script.Count);
@@ -293,7 +293,7 @@ public sealed class ApiTests : IAsyncLifetime
         var export = await _client.GetAsync($"/api/videos/{state.Id}/exports/{start.Job.Id}/file");
         Assert.Equal("essai-moshed.avi", export.Content.Headers.ContentDisposition?.FileName?.Trim('"'));
         var session = Store.Get(state.Id)!;
-        Assert.Equal(AviWriter.Render(session.Buffer, session.Script), await export.Content.ReadAsByteArrayAsync());
+        Assert.Equal(await AviRender.ToBytesAsync(session.Buffer, session.Script), await export.Content.ReadAsByteArrayAsync());
     }
 
     [Fact]

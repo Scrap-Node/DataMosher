@@ -18,14 +18,22 @@ internal static class DataMosherApi
 
     /// <summary>
     /// Taille maximale du fichier envoyé, fixe : le conteneur importé peut être
-    /// bien plus petit que l'AVI issu de la conversion, que le cap RAM borne.
+    /// bien plus petit que l'AVI issu de la conversion.
     /// </summary>
     internal const int MaxUploadMb = 300;
 
     internal const int DefaultGop = 12;
 
-    internal static readonly int DefaultMaxMb = (int)(FileBuffer.DefaultMaxBytes / Mb);
-    internal static readonly int MaxMbCeiling = (int)(FileBuffer.MaxSupportedBytes / Mb / 50 * 50);
+    /// <summary>Taille maximale du rendu moshé proposée par défaut, en Mo.</summary>
+    internal const int DefaultMaxMb = 200;
+
+    /// <summary>
+    /// Plafond du rendu : les tailles d'un AVI sans OpenDML tiennent sur 32 bits,
+    /// ramenées au multiple de 50 immédiatement inférieur pour tomber sur un cran
+    /// du curseur. La vidéo, elle, reste sur disque : sa taille ne coûte plus de
+    /// mémoire.
+    /// </summary>
+    internal const int MaxMbCeiling = 4050;
 
     public static void MapDataMosherApi(this IEndpointRouteBuilder app)
     {
@@ -81,9 +89,10 @@ internal static class DataMosherApi
     // ---------- import ----------
 
     /// <summary>
-    /// Corps = le fichier vidéo ; il est converti en AVI MPEG-4 par ffmpeg, avec
-    /// le GOP demandé. Un AVI plus gros que le cap est refusé : coupé, il
-    /// perdrait son index de frames, rangé en fin de fichier.
+    /// Corps = le fichier vidéo, copié dans le dossier de la vidéo ; il est
+    /// converti en AVI MPEG-4 par ffmpeg, avec le GOP demandé, puis ouvert sur
+    /// disque (spec du buffer de DataGlitchCore, §11). Seul un AVI OpenDML, au-delà
+    /// d'1 Gio, est refusé, par AviIndex.
     /// </summary>
     private static async Task<IResult> ImportAsync(
         HttpRequest request, MoshSessionStore store, Ffmpeg ffmpeg, int? gop, int? maxMb, CancellationToken ct)
@@ -104,25 +113,19 @@ internal static class DataMosherApi
         }
 
         var (id, dir) = store.Reserve();
+        FileBuffer? buffer = null;
         try
         {
             string rawPath = Path.Combine(dir, "upload" + Path.GetExtension(name));
-            await using (var file = File.Create(rawPath))
-                await request.Body.CopyToAsync(file, ct);
+            await SourceFile.CopyAsync(request.Body, rawPath, MaxUploadMb * Mb + 1024 * 1024, ct);
 
             string aviPath = Path.Combine(dir, "source.avi");
             await FfmpegImport.ImportAsync(runner, rawPath, aviPath, new ImportOptions { GopSize = gopSize }, ct);
             File.Delete(rawPath);
 
-            long aviSize = new FileInfo(aviPath).Length;
-            if (aviSize > mb * Mb)
-            {
-                throw new InvalidOperationException(
-                    $"la vidéo convertie pèse {aviSize / (double)Mb:0} Mo, au-delà du cap RAM ({mb} Mo). " +
-                    "Relève le cap, ou importe un extrait plus court.");
-            }
-
-            var buffer = FileBuffer.Load(aviPath, mb * Mb);
+            // la place se fait avant d'ouvrir, pas après
+            store.MakeRoom();
+            buffer = FileBuffer.Open(aviPath, dir);
             var frames = AviIndex.Parse(buffer);
             if (frames.Count == 0) throw new InvalidOperationException("aucune frame vidéo trouvée après import.");
 
@@ -130,9 +133,11 @@ internal static class DataMosherApi
             var session = store.Add(new MoshSession(id, dir, name, buffer, frames, aviPath, mb, fps, runner));
             return Results.Created($"/api/videos/{id}", State(session));
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex)
         {
+            buffer?.Dispose();
             MoshSessionStore.TryDelete(dir);
+            if (ex is OperationCanceledException) throw;
             return Refused($"Import impossible : {ex.Message}");
         }
     }
@@ -171,7 +176,7 @@ internal static class DataMosherApi
         return new MoshStateDto(
             s.Id,
             s.FileName,
-            s.Buffer.Truncated,
+            s.Truncated,
             s.MaxMb,
             s.Frames.Count,
             s.Frames.Count(f => f.IsKeyframe),
@@ -275,7 +280,7 @@ internal static class DataMosherApi
         {
             var mask = s.Mask(scope, frame);
             int block = MoshSession.EffectiveBlockSize(op, blockSize);
-            int blocks = mask.Regions.Sum(r => (r.Length + block - 1) / block);
+            long blocks = mask.Regions.Sum(r => (r.Length + block - 1) / block);
             return Task.FromResult(Results.Ok(new EstimateDto(mask.Regions.Count, mask.TotalBytes, blocks, block)));
         });
 
@@ -293,8 +298,16 @@ internal static class DataMosherApi
                 BitRotate = Math.Clamp(req.BitRotate, 1, 7),
                 MaxShiftBlocks = Math.Clamp(req.MaxShiftBlocks, 1, 64),
             };
-            var batch = s.Destroy(req.Scope, req.Frame, options);
-            return Task.FromResult(Results.Ok(new ActionResult(batch is not null, State(s))));
+            try
+            {
+                var batch = s.Destroy(req.Scope, req.Frame, options);
+                return Task.FromResult(Results.Ok(new ActionResult(batch is not null, State(s))));
+            }
+            catch (Exception ex) when (ex is DiskBudgetExceededException or IOException)
+            {
+                // hors budget, ou la fusion des passes les plus anciennes a échoué : rien n'a changé
+                return Task.FromResult(Refused(ex.Message));
+            }
         });
 
     private static Task<IResult> JournalStepAsync(string id, string step, MoshSessionStore store, CancellationToken ct) =>
@@ -312,7 +325,7 @@ internal static class DataMosherApi
                 case "reset":
                     // remet aussi les octets à l'original : un historique vide
                     // sur un buffer encore bendé mentirait
-                    changed = s.Journal.CanUndo;
+                    changed = s.Journal.CanUndo || s.Journal.MergedPasses > 0;
                     s.Journal.ResetAll();
                     break;
                 default:
