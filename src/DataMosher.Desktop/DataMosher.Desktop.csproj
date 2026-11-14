@@ -46,10 +46,47 @@
     <None Update="AppIcon.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <!-- Les licences partent avec l'app, à côté de l'exécutable : dans
+       DataMosher.app/Contents/MacOS/ sur macOS (bundle-mac-app.sh y déplace
+       toute la publication), à côté de DataMosher.exe sous Windows. LICENSE
+       et NOTICE pour le code de l'app, THIRD-PARTY-NOTICES.md pour ce
+       qu'elle embarque. Celles de ffmpeg sont dans ffmpeg-bin/, voir plus bas. -->
+  <ItemGroup>
+    <None Include="..\..\LICENSE" Link="LICENSE" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="..\..\NOTICE" Link="NOTICE" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="..\..\THIRD-PARTY-NOTICES.md" Link="THIRD-PARTY-NOTICES.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!-- Publiée en autonome, l'app embarque le runtime .NET et ASP.NET Core :
+       leur licence MIT et leurs mentions tierces sont reprises des paquets
+       du runtime, dans licenses/dotnet/ et licenses/aspnetcore/. Un fichier
+       absent arrête la publication plutôt que de livrer l'app sans lui. -->
+  <Target Name="PublishRuntimeLicenses" AfterTargets="ComputeResolvedFilesToPublishList"
+          Condition="$(SelfContained) == 'true'">
+    <ItemGroup>
+      <_RuntimeLicense Include="%(ResolvedRuntimePack.PackageDirectory)/LICENSE.TXT" Folder="dotnet"
+                       Condition="'%(ResolvedRuntimePack.FrameworkName)' == 'Microsoft.NETCore.App'" />
+      <_RuntimeLicense Include="%(ResolvedRuntimePack.PackageDirectory)/THIRD-PARTY-NOTICES.TXT" Folder="dotnet"
+                       Condition="'%(ResolvedRuntimePack.FrameworkName)' == 'Microsoft.NETCore.App'" />
+      <_RuntimeLicense Include="%(ResolvedRuntimePack.PackageDirectory)/THIRD-PARTY-NOTICES.TXT" Folder="aspnetcore"
+                       Condition="'%(ResolvedRuntimePack.FrameworkName)' == 'Microsoft.AspNetCore.App'" />
+    </ItemGroup>
+    <Error Condition="@(_RuntimeLicense->Count()) != 3"
+           Text="Licences du runtime .NET : 3 fichiers attendus, @(_RuntimeLicense->Count()) trouvés." />
+    <Error Condition="!Exists('%(_RuntimeLicense.FullPath)')"
+           Text="Licence du runtime .NET introuvable : %(_RuntimeLicense.FullPath)" />
+    <ItemGroup>
+      <ResolvedFileToPublish Include="@(_RuntimeLicense)"
+                             RelativePath="licenses/%(_RuntimeLicense.Folder)/%(_RuntimeLicense.Filename)%(_RuntimeLicense.Extension)"
+                             CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
+
   <!-- Copie les binaires ffmpeg/ffprobe embarqués (voir tools/ffmpeg/ —
-       LGPL uniquement, récupérés via fetch-ffmpeg.sh, jamais versionnés
+       LGPL 2.1 ou ultérieure, compilés par fetch-ffmpeg.sh, jamais versionnés
        dans le dépôt) sous "ffmpeg-bin/" dans la sortie, uniquement pour le
-       RID publié : FfmpegRunner.Resolve() les y cherche en premier, avant
+       RID publié, avec leur licence et SOURCES.txt, que fetch-ffmpeg.sh pose
+       à côté d'eux. FfmpegRunner.Resolve() les y cherche en premier, avant
        le repli sur le PATH (scénario dev, sans -r). N'ajoute rien si
        fetch-ffmpeg.sh n'a pas encore tourné pour ce RID — le repli PATH
        reste alors le seul chemin, silencieusement. -->

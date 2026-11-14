@@ -1,0 +1,26 @@
+p,
+ul {
+  margin: 0 0 var(--scrap-space-3);
+}
+
+p:last-child {
+  margin-bottom: 0;
+}
+
+ul {
+  display: grid;
+  gap: var(--scrap-space-1);
+  padding-left: 1.25em;
+}
+
+code,
+.url {
+  font-family: var(--scrap-font-mono);
+  color: var(--scrap-ink);
+}
+
+// L'adresse se sélectionne pour être copiée : la fenêtre native n'ouvre pas
+// de navigateur
+.url {
+  user-select: all;
+}
