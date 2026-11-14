@@ -76,7 +76,9 @@ internal sealed record ScenarioResult(
     List<double> PassMs,
     List<Checkpoint> Checkpoints,
     Timed? Reset,
-    string? Stopped);
+    string? Stopped,
+    double LoadBefore,
+    double LoadAfter);
 
 /// <summary>Une vidéo, chargée comme à l'import, puis des passes par défaut, et à chaque point de mesure : mémoire, export, annuler, rétablir.</summary>
 internal static class Scenario
@@ -89,6 +91,7 @@ internal static class Scenario
         string work = Directory.CreateTempSubdirectory("dgc-bench-mosh-").FullName;
         try
         {
+            double loadBefore = Machine.LoadAverage();
             var start = Measure.Settle();
 
             // comme l'import : le buffer, l'index des frames, la cadence
@@ -167,7 +170,7 @@ internal static class Scenario
                 session.Journal.ResetAll();
                 session.RecomputeBent();
             });
-            return new ScenarioResult(file, size, frames.Count, start, load, loaded, passes, points, reset, stopped);
+            return new ScenarioResult(file, size, frames.Count, start, load, loaded, passes, points, reset, stopped, loadBefore, Machine.LoadAverage());
         }
         finally
         {
@@ -302,6 +305,7 @@ internal sealed class Report(string label, Dictionary<string, string> machine, i
             }
             if (s.Reset is { } reset) md.AppendLine($"- Retour à l'original, en fin de série : {Units.Ms(reset.Ms)}");
             if (s.Stopped is { } stopped) md.AppendLine($"- **{stopped}**");
+            md.AppendLine($"- Charge de la machine (moyenne sur une minute) : {s.LoadBefore:0.0} au début, {s.LoadAfter:0.0} à la fin, pour {Environment.ProcessorCount} cœurs");
             md.AppendLine();
             md.AppendLine("| Passes | Durée de la passe | Tas | Δ tas depuis le chargement | Empreinte | Export | Pic de l'export | Alloué par l'export | Annuler | Rétablir | Fusion |");
             md.AppendLine("|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|");

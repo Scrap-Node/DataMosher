@@ -123,6 +123,20 @@ internal static class Machine
         return info;
     }
 
+    /// <summary>
+    /// La charge moyenne de la machine sur une minute : une mesure prise sous
+    /// une charge étrangère au banc (synchronisation iCloud, autres sessions)
+    /// n'est pas comparable à une autre.
+    /// </summary>
+    public static double LoadAverage()
+    {
+        var loads = new double[3];
+        return OperatingSystem.IsWindows() || getloadavg(loads, 3) < 1 ? double.NaN : loads[0];
+    }
+
+    [DllImport("libc")]
+    private static extern int getloadavg(double[] loadavg, int nelem);
+
     public static string Shell(string file, string args)
     {
         try
