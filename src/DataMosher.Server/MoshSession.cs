@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using DataGlitchCore.Core;
@@ -33,11 +32,6 @@ public sealed class MoshSession
     private readonly FrameCache _origCache;
     private readonly FrameCache _moshCache;
 
-    // Identité de chaque passe, attribuée une fois pour toutes : annuler et
-    // rétablir remettent en jeu les mêmes objets, donc revenir à un état déjà
-    // rendu retrouve sa clé de cache.
-    private readonly ConditionalWeakTable<DestructionBatch, string> _batchIds = new();
-    private long _batchSeq;
     private string? _lastRenderedHash;
 
     public MoshSession(
@@ -90,15 +84,17 @@ public sealed class MoshSession
     /// </summary>
     public string CombinedHash() => $"{Script.ComputeHash()}-{JournalHash()}";
 
+    /// <summary>
+    /// Les passes en vigueur, par leur numéro (<see cref="DestructionBatch.Id"/>,
+    /// donné par le journal) : annuler puis rétablir garde le numéro, donc
+    /// revenir à un état déjà rendu retrouve sa clé de cache.
+    /// </summary>
     private string JournalHash()
     {
         if (!Journal.CanUndo) return "0";
-        string text = string.Join('|', Journal.History.Select(BatchId));
+        string text = string.Join('|', Journal.History.Select(b => b.Id.ToString(CultureInfo.InvariantCulture)));
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)))[..16];
     }
-
-    private string BatchId(DestructionBatch batch) =>
-        _batchIds.GetValue(batch, _ => (++_batchSeq).ToString(CultureInfo.InvariantCulture));
 
     // ---------- montage ----------
 
