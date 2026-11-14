@@ -14,7 +14,7 @@ namespace DataMosher.Server;
 /// <see cref="Gate"/> : rendu de l'AVI moshé et extractions ffmpeg ne doivent
 /// jamais se croiser.
 /// </summary>
-public sealed class MoshSession
+public sealed class MoshSession : IDisposable
 {
     /// <summary>
     /// Au-delà de ce nombre de frames de sortie, seule une fenêtre centrée sur
@@ -133,7 +133,7 @@ public sealed class MoshSession
     /// les I-frames de la plage restent de côté, et seul le mouvement voyage.
     /// </summary>
     /// <exception cref="InvalidOperationException">Rien à coller (que des
-    /// I-frames sans elles), ou un rendu qui dépasserait le cap RAM.</exception>
+    /// I-frames sans elles), ou un rendu qui dépasserait la taille maximale.</exception>
     public bool Paste(int after, int first, int count, int times, bool pFramesOnly)
     {
         if (!IsFrame(after) || !IsFrame(first) || count < 1 || first + count > Frames.Count) return false;
@@ -149,7 +149,7 @@ public sealed class MoshSession
         if (rendered > MaxMb * Mb)
         {
             throw new InvalidOperationException(
-                $"Collage refusé : le rendu passerait à {rendered / (double)Mb:0} Mo, au-delà du cap RAM ({MaxMb} Mo). " +
+                $"Collage refusé : le rendu passerait à {rendered / (double)Mb:0} Mo, au-delà de la taille maximale ({MaxMb} Mo). " +
                 "Colle moins de frames, ou moins de fois.");
         }
 
@@ -178,42 +178,44 @@ public sealed class MoshSession
     /// Taille de bloc réellement appliquée : le moteur la relève au minimum utile
     /// de l'opérateur, en deçà duquel il ne changerait aucun octet.
     /// </summary>
+    /// <summary>Le fichier importé dépassait la taille maximale et a été coupé ; jamais pour un AVI, refusé plutôt.</summary>
+    public bool Truncated => false;
+
     public static int EffectiveBlockSize(DestructionOperator op, int blockSize) =>
         Math.Max(DestructionEngine.MinBlockSize(op), Math.Clamp(blockSize, 1, 512));
 
     public DestructionMask Mask(FrameScope scope, int frame) => AviRegions.Build(Frames, scope, frame);
 
-    public DestructionBatch? Destroy(FrameScope scope, int frame, DestructionOptions options)
+    public PassInfo? Destroy(FrameScope scope, int frame, DestructionOptions options)
     {
         var mask = Mask(scope, frame);
         if (mask.Regions.Count == 0) return null;
-        var batch = DestructionEngine.BuildBatch(Buffer, options, mask);
+        // une passe sans écriture n'est pas appliquée : using supprime alors son segment
+        using var batch = DestructionEngine.BuildBatch(Buffer, options, mask);
         if (batch.EditCount == 0) return null;
-        Journal.Apply(batch);
-        MarkBent(Bent, batch);
-        return batch;
+
+        // les frames touchées voyagent avec la passe (AppData) : annuler, rétablir
+        // ou rouvrir les retrouve sans relire aucun segment
+        var touched = BentFrames.Touched(Frames, batch.Runs());
+        var info = Journal.Apply(batch, BentFrames.Encode(touched));
+        BentFrames.Union(Bent, touched);
+        return info;
     }
 
     /// <summary>
     /// Après un annuler, un rétablir ou un retour à l'original, les marques se
-    /// refont depuis l'historique restant : un annuler peut retirer la seule
-    /// marque d'une frame.
+    /// refont depuis l'historique restant : l'union des frames touchées par
+    /// chaque passe en vigueur, rangées avec elle. Un annuler peut retirer la
+    /// seule marque d'une frame.
     /// </summary>
     public void RecomputeBent()
     {
         var marks = new bool[Frames.Count];
-        foreach (var batch in Journal.History) MarkBent(marks, batch);
-        Bent = marks;
-    }
-
-    private void MarkBent(bool[] marks, DestructionBatch batch)
-    {
-        foreach (var edit in batch.Edits)
+        foreach (var pass in Journal.History)
         {
-            var owner = Frames.FirstOrDefault(f =>
-                edit.Offset >= f.DestroyableStart && edit.Offset < f.DestroyableStart + f.DestroyableLength);
-            if (owner is not null) marks[owner.Number] = true;
+            if (pass.AppData is { } data) BentFrames.Union(marks, BentFrames.Decode(data, Frames.Count));
         }
+        Bent = marks;
     }
 
     // ---------- aperçus ----------
@@ -426,4 +428,7 @@ public sealed class MoshSession
     }
 
     private bool IsFrame(int frame) => frame >= 0 && frame < Frames.Count;
+
+    /// <summary>Lâche les fichiers ouverts du buffer ; le dossier, lui, part avec le store.</summary>
+    public void Dispose() => Buffer.Dispose();
 }

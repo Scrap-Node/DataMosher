@@ -159,7 +159,7 @@ public sealed class ApiTests : IAsyncLifetime
 
         var tooBig = await _client.PostAsync($"{video}/frames/5/paste?first=0&count=40&times=40", null);
         Assert.Equal(HttpStatusCode.BadRequest, tooBig.StatusCode);
-        Assert.Contains("cap RAM", await DetailAsync(tooBig));
+        Assert.Contains("taille maximale", await DetailAsync(tooBig));
 
         var after = await _client.GetFromJsonAsync<MoshStateDto>(video, Json);
         Assert.Equal(0, after!.Script.Count);

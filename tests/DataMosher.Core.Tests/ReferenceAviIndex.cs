@@ -11,6 +11,10 @@ namespace DataMosher.Core.Tests;
 // le fichier avec le même message. Seule son entrée change : les octets du
 // fichier au lieu du FileBuffer.
 
+// Depuis DataGlitchCore 0.4.0, les chunks RIFF et les frames portent des
+// offsets long : seules des conversions en int, sans effet sous 2 Gio, ont
+// été ajoutées pour que la copie compile.
+
 internal static class ReferenceAviIndex
 {
     /// <summary>Bit AVIIF_KEYFRAME d'un enregistrement idx1 — partagé avec
@@ -55,7 +59,7 @@ internal static class ReferenceAviIndex
         // convention vérifiée empiriquement sur des fichiers produits par
         // ffmpeg (décalage classique de 4 octets), pas supposée depuis la
         // documentation historique — ambiguë sur ce point précis.
-        int moviFourCcPos = moviList.Start + 8;
+        int moviFourCcPos = (int)moviList.Start + 8;
         var keyframeByOffset = ParseIdx1(data, idx1, moviFourCcPos);
 
         // Chunks de données vidéo : FourCC "##dc" (compressé) ou "##db" (non
@@ -78,13 +82,13 @@ internal static class ReferenceAviIndex
         for (int i = 0; i < videoChunks.Count; i++)
         {
             var chunk = videoChunks[i];
-            if (!keyframeByOffset.TryGetValue(chunk.Start, out bool idxKeyframe))
+            if (!keyframeByOffset.TryGetValue((int)chunk.Start, out bool idxKeyframe))
             {
                 throw new AviFormatException(
                     $"Le chunk vidéo à l'offset {chunk.Start} n'a pas d'entrée correspondante dans 'idx1'.");
             }
 
-            var payload = data.Slice(chunk.DataStart, chunk.DataSize);
+            var payload = data.Slice((int)chunk.DataStart, (int)chunk.DataSize);
             var vop = ReadVop(payload)
                 ?? throw new AviFormatException($"Frame {i} (offset {chunk.Start}) : aucun en-tête VOP (00 00 01 B6) trouvé.");
             var (vopType, vopOffset) = vop;
@@ -102,7 +106,7 @@ internal static class ReferenceAviIndex
                     $"Frame {i} (offset {chunk.Start}) : type {vopType} non pris en charge en v1 (I/P uniquement).");
             }
 
-            frames.Add(new VideoFrame(i, chunk.Start, chunk.DataSize, IsKeyframe: vopKeyframe, Type: vopType, VopOffset: vopOffset));
+            frames.Add(new VideoFrame(i, chunk.Start, (int)chunk.DataSize, IsKeyframe: vopKeyframe, Type: vopType, VopOffset: vopOffset));
         }
 
         return frames;
@@ -137,7 +141,7 @@ internal static class ReferenceAviIndex
             ?? throw new AviFormatException("Aucun chunk 'avih' trouvé.");
 
         uint microSecPerFrame = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(
-            data.Slice(avih.DataStart, 4));
+            data.Slice((int)avih.DataStart, 4));
 
         return microSecPerFrame == 0 ? FallbackFps : 1_000_000.0 / microSecPerFrame;
     }
@@ -159,10 +163,10 @@ internal static class ReferenceAviIndex
             throw new AviFormatException($"'idx1' a une taille ({idx1.DataSize}) qui n'est pas un multiple de 16.");
 
         var result = new Dictionary<int, bool>();
-        int count = idx1.DataSize / 16;
+        int count = (int)(idx1.DataSize / 16);
         for (int i = 0; i < count; i++)
         {
-            var record = data.Slice(idx1.DataStart + i * 16, 16);
+            var record = data.Slice((int)idx1.DataStart + i * 16, 16);
             uint flags = BinaryPrimitives.ReadUInt32LittleEndian(record.Slice(4, 4));
             uint relOffset = BinaryPrimitives.ReadUInt32LittleEndian(record.Slice(8, 4));
 

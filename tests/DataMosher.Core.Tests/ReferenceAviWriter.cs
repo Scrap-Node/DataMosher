@@ -14,11 +14,15 @@ namespace DataMosher.Core.Tests;
 // Seule sa lecture du buffer change : l'état courant lu en entier par la
 // vue, les spans du buffer étant retirés en DataGlitchCore 0.4.0.
 
+// Depuis DataGlitchCore 0.4.0, les chunks RIFF et les frames portent des
+// offsets long : seules des conversions en int, sans effet sous 2 Gio, ont
+// été ajoutées pour que la copie compile.
+
 internal static class ReferenceAviWriter
 {
     public static byte[] Render(FileBuffer source, SequenceScript script)
     {
-        ReadOnlySpan<byte> data = source.CurrentView.ReadAll();
+        ReadOnlySpan<byte> data = source.Current.ReadAll();
         var chunks = Riff.Walk(data, 0, data.Length);
 
         var moviList = chunks.FirstOrDefault(c => c.ListType == "movi")
@@ -35,7 +39,7 @@ internal static class ReferenceAviWriter
         foreach (var c in chunks)
         {
             if (c.Id != "strh") continue;
-            string fccType = ReadFourCc(data, c.DataStart);
+            string fccType = ReadFourCc(data, (int)c.DataStart);
             if (fccType == "auds") hasAudio = true;
             else if (fccType == "vids") videoStrh ??= c;
         }
@@ -72,19 +76,19 @@ internal static class ReferenceAviWriter
         // générique plutôt que supposé vide), le nouveau "idx1", puis tout
         // ce qui suivait l'ancien "idx1" (rare aussi).
         var output = new List<byte>(data.Length);
-        output.AddRange(data[..moviList.Start].ToArray());
+        output.AddRange(data[..(int)moviList.Start].ToArray());
         output.AddRange(moviChunk);
-        output.AddRange(data[moviList.NextStart..idx1.Start].ToArray());
+        output.AddRange(data[(int)moviList.NextStart..(int)idx1.Start].ToArray());
         output.AddRange(idx1Chunk);
-        output.AddRange(data[idx1.NextStart..].ToArray());
+        output.AddRange(data[(int)idx1.NextStart..].ToArray());
 
         var result = output.ToArray();
 
         // avih et le strh vidéo sont tous les deux avant "movi", jamais
         // déplacés par cet assemblage : leurs offsets dans "data" restent
         // valides dans "result".
-        PatchUInt32(result, avih.DataStart + 16, (uint)outputs.Count);      // avih.dwTotalFrames
-        PatchUInt32(result, videoStrh.DataStart + 32, (uint)outputs.Count); // strh.dwLength
+        PatchUInt32(result, (int)avih.DataStart + 16, (uint)outputs.Count);      // avih.dwTotalFrames
+        PatchUInt32(result, (int)videoStrh.DataStart + 32, (uint)outputs.Count); // strh.dwLength
         PatchUInt32(result, 4, (uint)(result.Length - 8));                 // taille RIFF globale
 
         return result;
@@ -108,7 +112,7 @@ internal static class ReferenceAviWriter
             // occupe les 4 premiers octets de moviBody.
             int chunkRelOffset = moviBody.Count;
 
-            var payload = data.Slice(frame.PayloadStart, frame.Length);
+            var payload = data.Slice((int)frame.PayloadStart, frame.Length);
             moviBody.AddRange(Encoding.ASCII.GetBytes("00dc"));
             moviBody.AddRange(BitConverter.GetBytes((uint)frame.Length));
             moviBody.AddRange(payload.ToArray());

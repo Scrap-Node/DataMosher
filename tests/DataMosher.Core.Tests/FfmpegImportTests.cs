@@ -15,12 +15,12 @@ public class FfmpegImportTests
         {
             await FfmpegImport.ImportAsync(runner, source, output, new ImportOptions { GopSize = 5 });
 
-            var buffer = FileBuffer.Load(output);
+            using var buffer = FileBuffer.FromBytes("import.avi", File.ReadAllBytes(output));
             var frames = AviIndex.Parse(buffer);
 
             Assert.Equal(20, frames.Count);
             Assert.Contains(frames, f => f.IsKeyframe); // au moins une I-frame, cohérent avec GopSize=5
-            Assert.Equal("", AviFixtures.DecodeErrors(buffer.CurrentView.ReadAll()));
+            Assert.Equal("", AviFixtures.DecodeErrors(buffer.Current.ReadAll()));
         }
         finally
         {

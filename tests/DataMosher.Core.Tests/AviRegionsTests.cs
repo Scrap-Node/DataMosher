@@ -69,16 +69,16 @@ public class AviRegionsTests
 
         var destructible = new bool[bytes.Length];
         foreach (var r in mask.Regions)
-            for (int b = r.Start; b < r.End; b++) destructible[b] = true;
+            for (long b = r.Start; b < r.End; b++) destructible[b] = true;
 
         foreach (var chunk in chunks.Where(c => c.Id is "00dc" or "00db"))
         {
-            for (int b = chunk.Start; b < chunk.Start + 8; b++)
+            for (long b = chunk.Start; b < chunk.Start + 8; b++)
                 Assert.False(destructible[b], $"octet {b} (entête du chunk {chunk.Id}@{chunk.Start}) marqué destructible");
         }
         foreach (var frame in frames)
         {
-            for (int b = frame.PayloadStart; b < frame.DestroyableStart; b++)
+            for (long b = frame.PayloadStart; b < frame.DestroyableStart; b++)
                 Assert.False(destructible[b], $"octet {b} (préfixe VOP protégé de la frame {frame.Number}) marqué destructible");
         }
     }
@@ -129,10 +129,10 @@ public class AviRegionsTests
         var opts = new DestructionOptions { Seed = 1, Density = 1.0, BlockSize = 8, Operator = DestructionOperator.Xor, XorMask = 0xAA };
         new OperationJournal(buffer).Apply(DestructionEngine.BuildBatch(buffer, opts, mask));
 
-        var current = buffer.CurrentView.ReadAll();
+        var current = buffer.Current.ReadAll();
         var destructible = new bool[original.Length];
         foreach (var r in mask.Regions)
-            for (int b = r.Start; b < r.End; b++) destructible[b] = true;
+            for (long b = r.Start; b < r.End; b++) destructible[b] = true;
 
         for (int i = 0; i < original.Length; i++)
         {

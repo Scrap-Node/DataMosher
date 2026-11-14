@@ -207,10 +207,10 @@ public class AviWriterTests
 
         var chunks = Riff.Walk(output, 0, output.Length);
         var avih = chunks.Single(c => c.Id == "avih");
-        var strh = chunks.First(c => c.Id == "strh" && ReadFourCc(output, c.DataStart) == "vids");
+        var strh = chunks.First(c => c.Id == "strh" && ReadFourCc(output, (int)c.DataStart) == "vids");
 
-        uint dwTotalFrames = BinaryPrimitives.ReadUInt32LittleEndian(output.AsSpan(avih.DataStart + 16, 4));
-        uint dwLength = BinaryPrimitives.ReadUInt32LittleEndian(output.AsSpan(strh.DataStart + 32, 4));
+        uint dwTotalFrames = BinaryPrimitives.ReadUInt32LittleEndian(output.AsSpan((int)avih.DataStart + 16, 4));
+        uint dwLength = BinaryPrimitives.ReadUInt32LittleEndian(output.AsSpan((int)strh.DataStart + 32, 4));
         uint riffSize = BinaryPrimitives.ReadUInt32LittleEndian(output.AsSpan(4, 4));
 
         Assert.Equal(19u, dwTotalFrames);
@@ -317,7 +317,7 @@ public class AviWriterTests
     }
 
     private static byte[] Payload(byte[] file, VideoFrame frame) =>
-        file.AsSpan(frame.PayloadStart, frame.Length).ToArray();
+        file.AsSpan((int)frame.PayloadStart, frame.Length).ToArray();
 
     private static string ReadFourCc(byte[] data, int pos) =>
         System.Text.Encoding.ASCII.GetString(data, pos, 4);

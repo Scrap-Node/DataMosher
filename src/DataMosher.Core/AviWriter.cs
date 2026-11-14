@@ -94,9 +94,9 @@ public static class AviWriter
     /// </summary>
     private static RenderPlan Plan(FileBuffer source, SequenceScript script)
     {
-        var data = source.CurrentView;
+        var data = source.Current;
         var chunks = Riff.Walk(data, 0, data.Length);
-        int length = (int)data.Length; // offsets RIFF sur 32 bits jusqu'au lot 2 de DataGlitchCore#7
+        long length = data.Length;
 
         var moviList = chunks.FirstOrDefault(c => c.ListType == "movi")
             ?? throw new AviFormatException("Aucun LIST 'movi' trouvé.");
@@ -141,8 +141,8 @@ public static class AviWriter
         long idx1Chunk = 8 + records + (records & 1);
 
         // les trois plages recopiées, avec les bornes qu'avaient leurs tranches data[a..b]
-        int between = RangeLength(length, moviList.NextStart, idx1.Start);
-        int tail = RangeLength(length, idx1.NextStart, length);
+        long between = RangeLength(length, moviList.NextStart, idx1.Start);
+        long tail = RangeLength(length, idx1.NextStart, length);
         long total = moviList.Start + moviChunk + between + idx1Chunk + tail;
         if (total - 8 > uint.MaxValue)
             throw new AviFormatException("Le rendu dépasserait 4 Gio, la taille maximale d'un AVI sans OpenDML.");
@@ -165,14 +165,14 @@ public static class AviWriter
     }
 
     /// <summary>Longueur de <c>[start, end)</c>, refusée comme l'aurait fait la tranche <c>data[start..end]</c>.</summary>
-    private static int RangeLength(int length, int start, int end)
+    private static long RangeLength(long length, long start, long end)
     {
-        if ((uint)end > (uint)length || (uint)start > (uint)end)
+        if ((ulong)end > (ulong)length || (ulong)start > (ulong)end)
             throw new ArgumentOutOfRangeException(nameof(start), $"Plage [{start}, {end}) hors du fichier ({length} octets).");
         return end - start;
     }
 
-    private static string ReadFourCc(ByteView data, int pos)
+    private static string ReadFourCc(ByteView data, long pos)
     {
         Span<byte> fourCc = stackalloc byte[4];
         data.Read(pos, fourCc);
@@ -180,13 +180,13 @@ public static class AviWriter
     }
 
     private sealed record RenderPlan(
-        int MoviStart,
+        long MoviStart,
         IReadOnlyList<VideoFrame> Outputs,
         long MoviBodyLength,
-        int BetweenStart,
-        int BetweenLength,
-        int TailStart,
-        int TailLength,
+        long BetweenStart,
+        long BetweenLength,
+        long TailStart,
+        long TailLength,
         long TotalLength,
         IReadOnlyList<Patch> Patches);
 
@@ -210,12 +210,12 @@ public static class AviWriter
         private byte[] Buffer => _buffer ?? throw new ObjectDisposedException(nameof(PatchingWriter));
 
         /// <summary>Recopie une plage de l'état courant de la source.</summary>
-        public async ValueTask CopyAsync(FileBuffer source, int offset, int length, CancellationToken ct)
+        public async ValueTask CopyAsync(FileBuffer source, long offset, long length, CancellationToken ct)
         {
             while (length > 0)
             {
                 if (_count == _capacity) await FlushAsync(ct).ConfigureAwait(false);
-                int n = Math.Min(length, _capacity - _count);
+                int n = (int)Math.Min(length, _capacity - _count);
                 CopySource(source, offset, Buffer.AsSpan(_count, n));
                 _count += n;
                 offset += n;
@@ -286,8 +286,8 @@ public static class AviWriter
         }
 
         // hors des méthodes async : un Span n'y survit pas à un await
-        private static void CopySource(FileBuffer source, int offset, Span<byte> destination) =>
-            source.CurrentView.Read(offset, destination);
+        private static void CopySource(FileBuffer source, long offset, Span<byte> destination) =>
+            source.Current.Read(offset, destination);
 
         public void Dispose()
         {

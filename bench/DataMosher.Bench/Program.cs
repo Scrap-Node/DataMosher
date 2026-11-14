@@ -100,7 +100,8 @@ internal static class Scenario
             double fps = 0;
             var load = Measure.Run(() =>
             {
-                buffer = FileBuffer.Load(file, 2000 * Units.Mib);
+                // comme l'import : l'AVI converti, ouvert sur disque
+                buffer = FileBuffer.Open(file, work);
                 frames = AviIndex.Parse(buffer);
                 fps = AviIndex.ReadFrameRate(buffer);
             });
@@ -213,9 +214,10 @@ internal static class Inputs
         string path = Path.Combine(dir, "bench-over-1gib.avi");
         if (!File.Exists(path)) await EncodeAsync(path, (int)((RiffLimit + 64 * Units.Mib) / await BytesPerFrameAsync(dir)));
         long length = new FileInfo(path).Length;
+        string work = Directory.CreateTempSubdirectory("dgc-bench-plafond-").FullName;
         try
         {
-            var buffer = FileBuffer.Load(path, 2000 * Units.Mib);
+            using var buffer = FileBuffer.Open(path, work);
             var frames = AviIndex.Parse(buffer);
             return $"AVI de {Units.Mb(length)} accepté ({frames.Count} frames)";
         }
@@ -226,6 +228,7 @@ internal static class Inputs
         finally
         {
             File.Delete(path);
+            Directory.Delete(work, recursive: true);
         }
     }
 

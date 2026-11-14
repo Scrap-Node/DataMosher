@@ -3,7 +3,7 @@ using DataMosher.Core;
 
 namespace DataMosher.Server;
 
-/// <summary>Bornes de l'import : cap RAM (Mo), taille maximale du fichier envoyé, GOP par défaut.</summary>
+/// <summary>Bornes de l'import : taille maximale du rendu (Mo), taille maximale du fichier envoyé, GOP par défaut.</summary>
 public sealed record LimitsDto(int DefaultMaxMb, int MaxMbCeiling, int MaxUploadMb, int DefaultGop);
 
 /// <summary>Un historique : nombre d'entrées, et ce qu'on peut annuler ou rétablir.</summary>
@@ -42,7 +42,7 @@ public sealed record MoshStateDto(
 public sealed record InsertionDto(int After, int First, int Count, int Times, bool PFramesOnly, int Total);
 
 /// <summary>Ce qu'une passe toucherait, pour l'annoncer avant de détruire.</summary>
-public sealed record EstimateDto(int Regions, long Bytes, int Blocks, int EffectiveBlockSize);
+public sealed record EstimateDto(int Regions, long Bytes, long Blocks, int EffectiveBlockSize);
 
 /// <summary>Une passe de destruction d'octets, telle que l'inspecteur la règle.</summary>
 public sealed record DestructionRequest(

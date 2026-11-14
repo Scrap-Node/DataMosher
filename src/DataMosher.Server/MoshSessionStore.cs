@@ -4,9 +4,10 @@ using Microsoft.Extensions.Hosting;
 namespace DataMosher.Server;
 
 /// <summary>
-/// Les vidéos importées. Chacune coûte deux fois la taille de son AVI en mémoire
-/// et un dossier de travail sur disque : on n'en garde que quelques-unes, on
-/// oublie celles qu'on ne touche plus, et leur dossier part avec elles.
+/// Les vidéos importées. Une vidéo ne coûte plus sa taille en mémoire : son AVI
+/// et ses passes sont dans son dossier de travail. On n'en garde que
+/// quelques-unes, on oublie celles qu'on ne touche plus, et leur dossier part
+/// avec elles.
 /// </summary>
 public sealed class MoshSessionStore : IDisposable
 {
@@ -38,11 +39,9 @@ public sealed class MoshSessionStore : IDisposable
     }
 
     /// <summary>
-    /// Fait de la place pour une vidéo de plus, AVANT de la charger : si le
-    /// store est plein, la moins récemment utilisée part tout de suite, et la
-    /// mémoire qu'elle tenait est rendue au système avant la nouvelle
-    /// allocation. Sans ça, l'éviction n'avait lieu qu'à l'ajout, une fois le
-    /// nouveau fichier en mémoire à côté des trois autres.
+    /// Fait de la place pour une vidéo de plus, AVANT de l'ouvrir : si le store
+    /// est plein, la moins récemment utilisée part tout de suite, dossier
+    /// compris.
     /// </summary>
     /// <returns>Le nombre de vidéos oubliées.</returns>
     public int MakeRoom()
@@ -57,10 +56,6 @@ public sealed class MoshSessionStore : IDisposable
                 removed++;
             }
         }
-        // Un buffer, c'est deux tableaux de la taille du fichier, sur le tas des
-        // gros objets : sans collecte complète, ils restent alloués pendant que
-        // le suivant se charge. Une fois par import, au plus.
-        if (removed > 0) GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true);
         return removed;
     }
 
@@ -94,6 +89,16 @@ public sealed class MoshSessionStore : IDisposable
         if (!_sessions.TryRemove(id, out var session)) return false;
         // un MP4 en cours d'encodage s'arrête avec sa vidéo
         session.DiscardExport();
+        // une édition ou un rendu en cours finit d'abord ; au-delà de 10 s, on n'attend plus
+        bool locked = session.Gate.Wait(TimeSpan.FromSeconds(10));
+        try
+        {
+            session.Dispose();
+        }
+        finally
+        {
+            if (locked) session.Gate.Release();
+        }
         TryDelete(session.Directory);
         return true;
     }

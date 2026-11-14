@@ -80,7 +80,7 @@ public sealed class AviIndexOracleTests
                 // la charge utile au milieu d'un fichier, pas à l'offset 0
                 var file = new byte[length + 20];
                 payload.CopyTo(file, 11);
-                var view = FileBuffer.FromBytes("x.avi", file).CurrentView;
+                var view = FileBuffer.FromBytes("x.avi", file).Current;
 
                 Assert.Equal(payload.AsSpan().IndexOf(code), AviIndex.IndexOfVop(view, 11, length));
             }

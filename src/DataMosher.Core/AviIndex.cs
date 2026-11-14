@@ -29,7 +29,7 @@ public enum FrameType
 /// Aucune valeur par défaut : un 0 implicite voudrait dire "aucun préfixe à
 /// protéger", exactement la catastrophe pour une I-frame — voir
 /// <see cref="DestroyableStart"/>, la raison d'être de ce champ.</param>
-public sealed record VideoFrame(int Number, int Offset, int Length, bool IsKeyframe, FrameType Type, int VopOffset)
+public sealed record VideoFrame(int Number, long Offset, int Length, bool IsKeyframe, FrameType Type, int VopOffset)
 {
     /// <summary>Octets de code de démarrage (4) + octets d'en-tête VOP (4)
     /// à protéger après <see cref="VopOffset"/> — au-delà du seul
@@ -44,12 +44,12 @@ public sealed record VideoFrame(int Number, int Offset, int Length, bool IsKeyfr
 
     /// <summary>Offset du premier octet de charge utile (après l'entête de
     /// 8 octets du chunk).</summary>
-    public int PayloadStart => Offset + 8;
+    public long PayloadStart => Offset + 8;
 
     /// <summary>Premier octet réellement destructible sans risquer de
     /// perturber le ré-analyse RIFF/idx1/VOP du fichier — voir la preuve
     /// dans le plan (§3, "Construire le masque depuis l'AVI").</summary>
-    public int DestroyableStart => PayloadStart + VopOffset + VopHeaderGuard;
+    public long DestroyableStart => PayloadStart + VopOffset + VopHeaderGuard;
 
     /// <summary>Longueur de la zone destructible — PEUT ÊTRE NÉGATIVE OU
     /// NULLE pour une frame trop courte pour porter le préfixe protégé
@@ -85,7 +85,7 @@ public static class AviIndex
     private static readonly byte[] VopStartCode = [0x00, 0x00, 0x01, 0xB6];
 
     /// <summary>Les frames de l'état courant du buffer.</summary>
-    public static IReadOnlyList<VideoFrame> Parse(FileBuffer buffer) => Parse(buffer.CurrentView);
+    public static IReadOnlyList<VideoFrame> Parse(FileBuffer buffer) => Parse(buffer.Current);
 
     /// <summary>
     /// Les frames d'un état du fichier. Seuls sont lus les en-têtes de chunk,
@@ -130,7 +130,7 @@ public static class AviIndex
         // convention vérifiée empiriquement sur des fichiers produits par
         // ffmpeg (décalage classique de 4 octets), pas supposée depuis la
         // documentation historique — ambiguë sur ce point précis.
-        int moviFourCcPos = moviList.Start + 8;
+        long moviFourCcPos = moviList.Start + 8;
         var keyframeByOffset = ParseIdx1(data, idx1, moviFourCcPos);
 
         // Chunks de données vidéo : FourCC "##dc" (compressé) ou "##db" (non
@@ -159,7 +159,8 @@ public static class AviIndex
                     $"Le chunk vidéo à l'offset {chunk.Start} n'a pas d'entrée correspondante dans 'idx1'.");
             }
 
-            var vop = ReadVop(data, chunk.DataStart, chunk.DataSize)
+            // un chunk vidéo de plus de 2 Gio n'existe pas sans OpenDML, refusé plus haut
+            var vop = ReadVop(data, chunk.DataStart, (int)chunk.DataSize)
                 ?? throw new AviFormatException($"Frame {i} (offset {chunk.Start}) : aucun en-tête VOP (00 00 01 B6) trouvé.");
             var (vopType, vopOffset) = vop;
 
@@ -176,7 +177,7 @@ public static class AviIndex
                     $"Frame {i} (offset {chunk.Start}) : type {vopType} non pris en charge en v1 (I/P uniquement).");
             }
 
-            frames.Add(new VideoFrame(i, chunk.Start, chunk.DataSize, IsKeyframe: vopKeyframe, Type: vopType, VopOffset: vopOffset));
+            frames.Add(new VideoFrame(i, chunk.Start, (int)chunk.DataSize, IsKeyframe: vopKeyframe, Type: vopType, VopOffset: vopOffset));
         }
 
         return frames;
@@ -195,7 +196,7 @@ public static class AviIndex
     /// 40000 µs/frame → 25,000 fps exactement, donc pas besoin d'un
     /// aller-retour <c>ffprobe</c> pour une valeur déjà dans le fichier.
     /// </summary>
-    public static double ReadFrameRate(FileBuffer buffer) => ReadFrameRate(buffer.CurrentView);
+    public static double ReadFrameRate(FileBuffer buffer) => ReadFrameRate(buffer.Current);
 
     /// <inheritdoc cref="ReadFrameRate(FileBuffer)"/>
     public static double ReadFrameRate(ByteView data)
@@ -232,13 +233,13 @@ public static class AviIndex
     /// <summary>Drapeau AVIIF_KEYFRAME de chaque enregistrement idx1 (16
     /// octets : FourCC, drapeaux, offset, taille), indexé par l'offset
     /// ABSOLU — dans le fichier — du chunk qu'il décrit.</summary>
-    private static Dictionary<int, bool> ParseIdx1(ByteView data, RiffChunk idx1, int moviFourCcPos)
+    private static Dictionary<long, bool> ParseIdx1(ByteView data, RiffChunk idx1, long moviFourCcPos)
     {
         if (idx1.DataSize % 16 != 0)
             throw new AviFormatException($"'idx1' a une taille ({idx1.DataSize}) qui n'est pas un multiple de 16.");
 
-        var result = new Dictionary<int, bool>();
-        int count = idx1.DataSize / 16;
+        var result = new Dictionary<long, bool>();
+        int count = (int)(idx1.DataSize / 16);
         // lu par paquets de 4 096 entrées (64 Kio), l'index ayant une entrée par chunk
         var block = new byte[16 * Math.Min(count, 4096)];
         for (int i = 0; i < count; i++)
@@ -256,7 +257,7 @@ public static class AviIndex
                     $"Entrée idx1 #{i} : offset relatif {relOffset} donne un offset absolu ({absolute}) hors du fichier.");
             }
 
-            result[(int)absolute] = (flags & AviifKeyframe) != 0;
+            result[absolute] = (flags & AviifKeyframe) != 0;
         }
         return result;
     }
@@ -266,7 +267,7 @@ public static class AviIndex
     /// P-frame ordinaire, positif pour une I-frame précédée des en-têtes
     /// VOL/VOS), dont <see cref="VideoFrame.VopOffset"/> a besoin pour
     /// savoir jusqu'où protéger le début du payload.</summary>
-    private static (FrameType Type, int Offset)? ReadVop(ByteView data, int payloadStart, int payloadLength)
+    private static (FrameType Type, int Offset)? ReadVop(ByteView data, long payloadStart, int payloadLength)
     {
         int idx = IndexOfVop(data, payloadStart, payloadLength);
         if (idx < 0 || idx + 4 >= payloadLength) return null;
@@ -285,7 +286,7 @@ public static class AviIndex
     /// la même que <c>IndexOf</c> sur toute la charge utile, en ne la lisant que
     /// jusqu'au code, par fenêtres qui se chevauchent de 3 octets.
     /// </summary>
-    internal static int IndexOfVop(ByteView data, int payloadStart, int payloadLength)
+    internal static int IndexOfVop(ByteView data, long payloadStart, int payloadLength)
     {
         int overlap = VopStartCode.Length - 1;
         var window = new byte[Math.Min(payloadLength, VopSearchWindow)];
