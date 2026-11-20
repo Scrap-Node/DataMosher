@@ -1,0 +1,356 @@
+{
+  "Label": "d14-avant",
+  "Host": {
+    "Mod\u00E8le": "MacBook Air",
+    "Identifiant": "Mac16,12",
+    "Puce": "Apple M4",
+    "C\u0153urs": "10 (4 Performance and 6 Efficiency)",
+    "RAM": "16 GB",
+    "macOS": "27.2 (26B123)",
+    ".NET": ".NET 9.0.17"
+  },
+  "CheckpointPasses": [
+    1,
+    10,
+    20,
+    30
+  ],
+  "MaxGb": 9,
+  "Commit": "69b4c03",
+  "CoreCommit": "d3d446a",
+  "Scenarios": [
+    {
+      "File": "/Users/comechaslerie/.cache/dgc-buffer/bench-data/bench-256.avi",
+      "Bytes": 268450390,
+      "Frames": 521,
+      "Start": {
+        "LiveBytes": 165784,
+        "HeapBytes": 87344,
+        "FootprintBytes": 24609560
+      },
+      "Load": {
+        "Ms": 94.1066,
+        "PeakFootprintDeltaBytes": 3194880,
+        "AllocatedBytes": 2422816
+      },
+      "Loaded": {
+        "LiveBytes": 289536,
+        "HeapBytes": 149376,
+        "FootprintBytes": 27919128
+      },
+      "PassMs": [
+        251.8356,
+        302.0147,
+        273.8552,
+        630.6973,
+        247.081,
+        215.4106,
+        213.9307,
+        218.3936,
+        220.4769,
+        231.7252,
+        161.7686,
+        163.8457,
+        202.1565,
+        177.0802,
+        177.7341,
+        187.3786,
+        192.5127,
+        195.408,
+        217.8687,
+        246.8465,
+        348.8774,
+        315.7,
+        348.0108,
+        370.6792,
+        562.5344,
+        415.4898,
+        454.3342,
+        1153.3357,
+        1078.5777,
+        1144.5253
+      ],
+      "Checkpoints": [
+        {
+          "Passes": 1,
+          "Memory": {
+            "LiveBytes": 4647152,
+            "HeapBytes": 42220208,
+            "FootprintBytes": 76464944
+          },
+          "Export": {
+            "Ms": 511.266,
+            "PeakFootprintDeltaBytes": 3719192,
+            "AllocatedBytes": 3901448
+          },
+          "ExportSkipped": null,
+          "Undo": {
+            "Ms": 0.9323,
+            "PeakFootprintDeltaBytes": 16384,
+            "AllocatedBytes": 920
+          },
+          "Redo": {
+            "Ms": 1.035,
+            "PeakFootprintDeltaBytes": 32768,
+            "AllocatedBytes": 1560
+          },
+          "MergedPasses": 0,
+          "DiskBytes": 315262552
+        },
+        {
+          "Passes": 10,
+          "Memory": {
+            "LiveBytes": 10621352,
+            "HeapBytes": 47783936,
+            "FootprintBytes": 87409480
+          },
+          "Export": {
+            "Ms": 450.1768,
+            "PeakFootprintDeltaBytes": 65536,
+            "AllocatedBytes": 3644744
+          },
+          "ExportSkipped": null,
+          "Undo": {
+            "Ms": 0.0759,
+            "PeakFootprintDeltaBytes": 16384,
+            "AllocatedBytes": 6872
+          },
+          "Redo": {
+            "Ms": 0.1285,
+            "PeakFootprintDeltaBytes": 0,
+            "AllocatedBytes": 7536
+          },
+          "MergedPasses": 0,
+          "DiskBytes": 735402729
+        },
+        {
+          "Passes": 20,
+          "Memory": {
+            "LiveBytes": 11810176,
+            "HeapBytes": 47852960,
+            "FootprintBytes": 88277832
+          },
+          "Export": {
+            "Ms": 605.1846,
+            "PeakFootprintDeltaBytes": 65536,
+            "AllocatedBytes": 2570512
+          },
+          "ExportSkipped": null,
+          "Undo": {
+            "Ms": 0.1862,
+            "PeakFootprintDeltaBytes": 81920,
+            "AllocatedBytes": 13512
+          },
+          "Redo": {
+            "Ms": 0.148,
+            "PeakFootprintDeltaBytes": 49152,
+            "AllocatedBytes": 14176
+          },
+          "MergedPasses": 0,
+          "DiskBytes": 1202088885
+        },
+        {
+          "Passes": 30,
+          "Memory": {
+            "LiveBytes": 12875704,
+            "HeapBytes": 48914440,
+            "FootprintBytes": 90260296
+          },
+          "Export": {
+            "Ms": 1214.4404,
+            "PeakFootprintDeltaBytes": 65536,
+            "AllocatedBytes": 2581632
+          },
+          "ExportSkipped": null,
+          "Undo": {
+            "Ms": 0.2734,
+            "PeakFootprintDeltaBytes": 49152,
+            "AllocatedBytes": 13608
+          },
+          "Redo": {
+            "Ms": 0.195,
+            "PeakFootprintDeltaBytes": 16384,
+            "AllocatedBytes": 14272
+          },
+          "MergedPasses": 10,
+          "DiskBytes": 1470524281
+        }
+      ],
+      "Reset": {
+        "Ms": 78.7495,
+        "PeakFootprintDeltaBytes": 16384,
+        "AllocatedBytes": 2704
+      },
+      "Stopped": null,
+      "LoadBefore": 2.07958984375,
+      "LoadAfter": 2.14794921875
+    },
+    {
+      "File": "/Users/comechaslerie/.cache/dgc-buffer/bench-data/bench-1024.avi",
+      "Bytes": 1048072554,
+      "Frames": 2036,
+      "Start": {
+        "LiveBytes": 165800,
+        "HeapBytes": 87352,
+        "FootprintBytes": 24527664
+      },
+      "Load": {
+        "Ms": 341.9221,
+        "PeakFootprintDeltaBytes": 9207808,
+        "AllocatedBytes": 9407480
+      },
+      "Loaded": {
+        "LiveBytes": 484072,
+        "HeapBytes": 246344,
+        "FootprintBytes": 33866544
+      },
+      "PassMs": [
+        1167.8315,
+        427.9724,
+        397.2418,
+        445.232,
+        496.2805,
+        507.972,
+        533.0116,
+        569.4924,
+        595.9455,
+        633.3592,
+        670.7162,
+        673.8433,
+        716.4746,
+        740.8359,
+        778.0203,
+        781.67,
+        941.6253,
+        894.3925,
+        916.3037,
+        1275.726,
+        5104.8359,
+        2103.5965,
+        3003.801,
+        5806.091,
+        8506.3943,
+        9196.2861,
+        9380.3662,
+        8462.3144,
+        10565.4243,
+        9289.7308
+      ],
+      "Checkpoints": [
+        {
+          "Passes": 1,
+          "Memory": {
+            "LiveBytes": 4801912,
+            "HeapBytes": 42251568,
+            "FootprintBytes": 82658120
+          },
+          "Export": {
+            "Ms": 1519.3863,
+            "PeakFootprintDeltaBytes": 4046848,
+            "AllocatedBytes": 11177336
+          },
+          "ExportSkipped": null,
+          "Undo": {
+            "Ms": 1.3284,
+            "PeakFootprintDeltaBytes": 32768,
+            "AllocatedBytes": 2432
+          },
+          "Redo": {
+            "Ms": 0.7059,
+            "PeakFootprintDeltaBytes": 0,
+            "AllocatedBytes": 4768
+          },
+          "MergedPasses": 0,
+          "DiskBytes": 1230419022
+        },
+        {
+          "Passes": 10,
+          "Memory": {
+            "LiveBytes": 11075736,
+            "HeapBytes": 49061544,
+            "FootprintBytes": 95961928
+          },
+          "Export": {
+            "Ms": 2172.4268,
+            "PeakFootprintDeltaBytes": 1179648,
+            "AllocatedBytes": 9817640
+          },
+          "ExportSkipped": null,
+          "Undo": {
+            "Ms": 1.083,
+            "PeakFootprintDeltaBytes": 16384,
+            "AllocatedBytes": 23648
+          },
+          "Redo": {
+            "Ms": 0.5826,
+            "PeakFootprintDeltaBytes": 0,
+            "AllocatedBytes": 26008
+          },
+          "MergedPasses": 0,
+          "DiskBytes": 2870371890
+        },
+        {
+          "Passes": 20,
+          "Memory": {
+            "LiveBytes": 11412560,
+            "HeapBytes": 49228096,
+            "FootprintBytes": 97452872
+          },
+          "Export": {
+            "Ms": 6982.4758,
+            "PeakFootprintDeltaBytes": 212992,
+            "AllocatedBytes": 9875568
+          },
+          "ExportSkipped": null,
+          "Undo": {
+            "Ms": 0.5665,
+            "PeakFootprintDeltaBytes": 49152,
+            "AllocatedBytes": 47248
+          },
+          "Redo": {
+            "Ms": 0.5811,
+            "PeakFootprintDeltaBytes": 16384,
+            "AllocatedBytes": 49608
+          },
+          "MergedPasses": 0,
+          "DiskBytes": 4693383432
+        },
+        {
+          "Passes": 30,
+          "Memory": {
+            "LiveBytes": 6498024,
+            "HeapBytes": 53061280,
+            "FootprintBytes": 102564704
+          },
+          "Export": {
+            "Ms": 9888.9292,
+            "PeakFootprintDeltaBytes": 114688,
+            "AllocatedBytes": 10171032
+          },
+          "ExportSkipped": null,
+          "Undo": {
+            "Ms": 0.1977,
+            "PeakFootprintDeltaBytes": 16384,
+            "AllocatedBytes": 47528
+          },
+          "Redo": {
+            "Ms": 0.2192,
+            "PeakFootprintDeltaBytes": 0,
+            "AllocatedBytes": 49888
+          },
+          "MergedPasses": 10,
+          "DiskBytes": 5741116838
+        }
+      ],
+      "Reset": {
+        "Ms": 588.5992,
+        "PeakFootprintDeltaBytes": 114688,
+        "AllocatedBytes": 12896
+      },
+      "Stopped": null,
+      "LoadBefore": 2.14794921875,
+      "LoadAfter": 1.546875
+    }
+  ],
+  "Ceiling": null
+}
