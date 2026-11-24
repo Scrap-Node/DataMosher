@@ -34,6 +34,9 @@ public sealed class MoshSession : IDisposable
 
     private string? _lastRenderedHash;
 
+    /// <summary>La structure de l'AVI, relevée au premier rendu : les passes n'y touchent jamais.</summary>
+    private AviLayout? _layout;
+
     public MoshSession(
         string id, string directory, string fileName, FileBuffer buffer, IReadOnlyList<VideoFrame> frames,
         string sourceAviPath, int maxMb, double fps, FfmpegRunner runner, int maxUndoSteps = 20)
@@ -87,7 +90,35 @@ public sealed class MoshSession : IDisposable
     /// Le montage et la destruction modifient chacun ce que montre le rendu
     /// moshé : la clé de cache dépend des deux.
     /// </summary>
-    public string CombinedHash() => $"{Script.ComputeHash()}-{JournalHash()}";
+    public string CombinedHash() => $"{MontageHash()}-{JournalHash()}";
+
+    /// <summary>
+    /// Le montage par ce qu'il produit, son plan, et non par l'historique qui
+    /// y mène : supprimer puis restaurer une I-frame retrouve la clé, donc le
+    /// rendu et les aperçus déjà faits, au lieu de tout refaire pour une
+    /// sortie identique. Sans montage, la même clé qu'avant
+    /// (<see cref="SequenceScript.ComputeHash"/> d'un script vide).
+    /// </summary>
+    private string MontageHash()
+    {
+        var plan = Script.EffectivePlan();
+        var text = new StringBuilder();
+        foreach (var (frame, op) in plan.Units.OrderBy(p => p.Key))
+        {
+            text.Append(op switch
+            {
+                DeleteUnit => string.Create(CultureInfo.InvariantCulture, $"D{frame};"),
+                RepeatUnit r => string.Create(CultureInfo.InvariantCulture, $"R{frame}x{r.Times};"),
+                _ => throw new InvalidOperationException($"Opération de montage inattendue dans le plan : {op}."),
+            });
+        }
+        foreach (var (after, pastes) in plan.Insertions.OrderBy(p => p.Key))
+        {
+            foreach (var p in pastes)
+                text.Append(CultureInfo.InvariantCulture, $"I{after}:{p.First}+{p.Count}x{p.Times}{(p.SkipKeyUnits ? "p" : "")};");
+        }
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString())))[..16];
+    }
 
     /// <summary>
     /// Les passes en vigueur, par leur numéro (<see cref="DestructionBatch.Id"/>,
@@ -274,7 +305,10 @@ public sealed class MoshSession : IDisposable
         // pour à jour. Le rendu s'écrit en flux, sans être tenu en mémoire, et
         // tout ou rien : l'ancien mosh.avi reste en place jusqu'au dernier octet.
         _lastRenderedHash = null;
-        await ExportFile.WriteAsync(MoshedAviPath, (stream, c) => AviWriter.WriteAsync(Buffer, Script, stream, c), ct);
+        // La structure relevée une fois, depuis les frames de l'import : un
+        // rendu ne relit plus en-têtes ni index à travers les couches du buffer
+        var layout = _layout ??= AviLayout.Read(Buffer, Frames);
+        await ExportFile.WriteAsync(MoshedAviPath, (stream, c) => AviWriter.WriteAsync(Buffer, layout, Script, stream, c), ct);
         _lastRenderedHash = hash;
     }
 

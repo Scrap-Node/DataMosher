@@ -98,6 +98,36 @@ public sealed class ApiTests : IAsyncLifetime
         Assert.Equal(40, reset.State.OutputFrames);
     }
 
+    /// <summary>
+    /// La clé de l'état suit ce que le montage produit, pas l'historique qui y
+    /// mène : défaire une édition à la main retrouve la clé, donc le rendu et
+    /// les aperçus déjà faits.
+    /// </summary>
+    [Fact]
+    public async Task UndoingAnEditByHand_FindsTheSameStateKey()
+    {
+        var state = await ImportAsync(gop: 10);
+        string video = $"/api/videos/{state.Id}";
+        var before = await _client.GetByteArrayAsync($"{video}/frames/12/moshed.jpg?h={state.Hash}");
+
+        var deleted = await PostAsync<ActionResult>($"{video}/frames/10/delete");
+        Assert.NotEqual(state.Hash, deleted.State.Hash);
+        var restored = await PostAsync<ActionResult>($"{video}/frames/10/delete");
+        Assert.Equal(0, restored.State.Frames[10] & 2);
+        Assert.Equal(2, restored.State.Script.Count);
+        Assert.Equal(state.Hash, restored.State.Hash);
+        Assert.Equal(before, await _client.GetByteArrayAsync($"{video}/frames/12/moshed.jpg?h={restored.State.Hash}"));
+
+        await PostAsync<ActionResult>($"{video}/frames/5/duplicate?times=4");
+        Assert.Equal(state.Hash, (await PostAsync<ActionResult>($"{video}/frames/5/clear")).State.Hash);
+        await PostAsync<ActionResult>($"{video}/frames/20/paste?first=12&count=3");
+        Assert.Equal(state.Hash, (await PostAsync<ActionResult>($"{video}/frames/20/clear-pastes")).State.Hash);
+
+        // le même montage, atteint autrement, a la même clé ; un autre montage, une autre
+        Assert.Equal(deleted.State.Hash, (await PostAsync<ActionResult>($"{video}/frames/10/delete")).State.Hash);
+        Assert.NotEqual(deleted.State.Hash, (await PostAsync<ActionResult>($"{video}/frames/20/delete")).State.Hash);
+    }
+
     [Fact]
     public async Task OnlyIFramesCanBeDeleted_AndOnlyPFramesDuplicated()
     {
