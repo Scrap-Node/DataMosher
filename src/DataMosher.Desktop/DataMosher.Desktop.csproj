@@ -10,6 +10,10 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <RootNamespace>DataMosher.Desktop</RootNamespace>
+    <!-- Le GC « station » plutôt que le GC serveur des projets web : une app de
+         bureau, pour une personne, et le GC serveur gardait jusqu'à deux fois plus
+         de mémoire au fil des passes de destruction. -->
+    <ServerGarbageCollection>false</ServerGarbageCollection>
 
     <!-- Windows : Photino.NET s'appuie sur WebView2 (Edge Chromium) comme
          moteur de rendu interne, exactement comme WKWebView sur macOS.
