@@ -111,6 +111,56 @@ describe('Workspace, retours par toast', () => {
   });
 });
 
+describe("Workspace, estimation d'une passe", () => {
+  let ws: Workspace;
+  let api: { estimate: ReturnType<typeof vi.fn> };
+
+  /** Les effets passent, puis le délai avant l'appel. */
+  const settle = async () => {
+    TestBed.tick();
+    await vi.advanceTimersByTimeAsync(200);
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    api = {
+      estimate: vi
+        .fn()
+        .mockResolvedValue({ regions: 1, bytes: 1, blocks: 1, effectiveBlockSize: 64 }),
+    };
+    TestBed.configureTestingModule({ providers: [{ provide: DataMosherApi, useValue: api }] });
+    ws = TestBed.inject(Workspace);
+  });
+
+  afterEach(() => vi.useRealTimers());
+
+  it('ne la redemande ni à chaque frame, ni à chaque édition, hors de la portée « frame courante »', async () => {
+    ws.state.set(state(0));
+    await settle();
+    expect(api.estimate).toHaveBeenCalledTimes(1);
+
+    // le masque ne dépend que des frames de l'import
+    ws.currentFrame.set(2);
+    await settle();
+    ws.state.set(state(1));
+    await settle();
+    expect(api.estimate).toHaveBeenCalledTimes(1);
+
+    // la portée « frame courante » suit la frame
+    ws.scope.set('CurrentFrame');
+    await settle();
+    expect(api.estimate).toHaveBeenLastCalledWith('v1', 'CurrentFrame', 2, 'Xor', 64);
+    ws.currentFrame.set(3);
+    await settle();
+    expect(api.estimate).toHaveBeenLastCalledWith('v1', 'CurrentFrame', 3, 'Xor', 64);
+
+    ws.blockSize.set(32);
+    await settle();
+    expect(api.estimate).toHaveBeenLastCalledWith('v1', 'CurrentFrame', 3, 'Xor', 32);
+    expect(api.estimate).toHaveBeenCalledTimes(4);
+  });
+});
+
 describe('Workspace, copier-coller', () => {
   let ws: Workspace;
   let toast: ScrapToast;

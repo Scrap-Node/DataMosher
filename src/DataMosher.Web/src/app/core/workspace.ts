@@ -209,6 +209,33 @@ export class Workspace {
     return this.api.moshedImage(s.id, this.currentFrame(), s.hash, this.slot());
   });
 
+  /** Ce dont l'estimation dépend : rien d'autre ne la redemande. */
+  private readonly estimateQuery = computed(
+    () => {
+      const id = this.state()?.id;
+      if (!id) return null;
+      const scope = this.scope();
+      return {
+        id,
+        scope,
+        frame: scope === 'CurrentFrame' ? this.currentFrame() : 0,
+        operator: this.operator(),
+        blockSize: this.blockSize(),
+      };
+    },
+    {
+      equal: (a, b) =>
+        a === b ||
+        (!!a &&
+          !!b &&
+          a.id === b.id &&
+          a.scope === b.scope &&
+          a.frame === b.frame &&
+          a.operator === b.operator &&
+          a.blockSize === b.blockSize),
+    },
+  );
+
   readonly destructionReadout = computed(() => {
     const e = this.estimate();
     if (!e) return '';
@@ -230,20 +257,28 @@ export class Workspace {
     // À la pause, la place atteinte devient la place courante
     this.player.onPause = (place) => this.moveTo(place);
 
-    // L'estimation suit la portée, l'opérateur, la taille de bloc et la frame
-    // courante, un appel à la fois
+    // L'estimation suit la vidéo, la portée, l'opérateur et la taille de bloc,
+    // un appel à la fois. Pas les éditions : le masque ne dépend que des frames
+    // de l'import. Ni la frame courante, sauf pour la portée qui la vise.
     let timer: ReturnType<typeof setTimeout> | undefined;
     effect(() => {
-      const s = this.state();
-      const request = [
-        this.scope(),
-        this.currentFrame(),
-        this.operator(),
-        this.blockSize(),
-      ] as const;
+      const query = this.estimateQuery();
       clearTimeout(timer);
-      if (!s) return;
-      timer = setTimeout(() => untracked(() => void this.refreshEstimate(s.id, ...request)), 120);
+      if (!query) return;
+      timer = setTimeout(
+        () =>
+          untracked(
+            () =>
+              void this.refreshEstimate(
+                query.id,
+                query.scope,
+                query.frame,
+                query.operator,
+                query.blockSize,
+              ),
+          ),
+        120,
+      );
     });
   }
 
