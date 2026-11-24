@@ -3,8 +3,11 @@ import { ScrapToast } from '@scrapnode/scrap-ui';
 import { DataMosherApi, type ActionResult, type ExportJob, type MoshState } from './api';
 import { Workspace } from './workspace';
 
-/** Un état minimal, avec `passes` passes de destruction au journal. */
-function state(passes: number, edits = 0): MoshState {
+/**
+ * Un état minimal, avec `passes` passes de destruction annulables au journal,
+ * et `merged` passes fusionnées dans sa base.
+ */
+function state(passes: number, edits = 0, merged = 0): MoshState {
   return {
     id: 'v1',
     fileName: 'clip.mp4',
@@ -17,9 +20,9 @@ function state(passes: number, edits = 0): MoshState {
     frames: [1, 0, 0, 0],
     duplicates: {},
     insertions: [],
-    hash: `h${passes}-${edits}`,
-    script: { count: edits, canUndo: edits > 0, canRedo: false },
-    journal: { count: passes, canUndo: passes > 0, canRedo: false },
+    hash: `h${passes}-${edits}-${merged}`,
+    script: { count: edits, canUndo: edits > 0, canRedo: false, merged: 0 },
+    journal: { count: passes, canUndo: passes > 0, canRedo: false, merged },
   };
 }
 
@@ -108,6 +111,34 @@ describe('Workspace, retours par toast', () => {
     expect(ws.modified()).toBe(true);
     ws.state.set(state(1, 0));
     expect(ws.modified()).toBe(true);
+  });
+
+  it('numérote la passe parmi les passes appliquées, fusionnées comprises', async () => {
+    // la 25e passe : 20 annulables, 5 fusionnées dans la base
+    api.destroy.mockResolvedValue(result(true, state(20, 0, 5)));
+    api.journalStep.mockResolvedValue(result(true, state(19, 0, 5)));
+    await ws.destroy();
+
+    const [item] = toast.items();
+    expect(item.message).toBe('Passe 25 appliquée');
+    toast.act(item.id);
+    await vi.waitFor(() => expect(api.journalStep).toHaveBeenCalledWith('v1', 'undo'));
+  });
+
+  it('garde la vidéo modifiée, et « Tout annuler » possible, tant que des passes fusionnées restent appliquées', () => {
+    expect(ws.canResetJournal()).toBe(false);
+    // toutes les passes annulables annulées : il ne reste que la base
+    ws.state.set({
+      ...state(0, 0, 5),
+      journal: { count: 0, canUndo: false, canRedo: true, merged: 5 },
+    });
+    expect(ws.modified()).toBe(true);
+    expect(ws.canResetJournal()).toBe(true);
+    ws.state.set(state(2));
+    expect(ws.canResetJournal()).toBe(true);
+    ws.state.set(state(0));
+    expect(ws.modified()).toBe(false);
+    expect(ws.canResetJournal()).toBe(false);
   });
 });
 

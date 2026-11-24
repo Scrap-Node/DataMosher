@@ -167,10 +167,22 @@ export class Workspace {
   });
   readonly pastedHere = computed(() => this.pastesHere().reduce((n, p) => n + p.total, 0));
 
-  /** La vidéo diffère de l'original : une édition de montage ou une passe de destruction. */
+  /**
+   * La vidéo diffère de l'original : une édition de montage ou une passe de
+   * destruction, fusionnée ou non.
+   */
   readonly modified = computed(() => {
     const s = this.state();
-    return !!s && s.script.count + s.journal.count > 0;
+    return !!s && s.script.count + appliedPasses(s) > 0;
+  });
+
+  /**
+   * « Tout annuler » a quelque chose à retirer : une passe annulable, ou des
+   * passes fusionnées, qui restent appliquées une fois toutes les autres annulées.
+   */
+  readonly canResetJournal = computed(() => {
+    const j = this.state()?.journal;
+    return !!j && (j.canUndo || j.merged > 0);
   });
 
   /** Fenêtre minimale : une frame. */
@@ -444,14 +456,17 @@ export class Workspace {
       this.toast.show('Aucun bloc touché : augmente la densité ou élargis la portée.', 'warning');
       return;
     }
-    const pass = result.state.journal.count;
+    // son rang parmi les passes appliquées, fusionnées comprises : au-delà de
+    // 20, le journal n'en compte que 20 d'annulables
+    const pass = appliedPasses(result.state);
     this.closePassToast();
     this.passToast = this.toast.show(`Passe ${formatCount(pass)} appliquée`, 'success', {
       action: {
         label: 'Annuler',
         // seulement si elle est encore la dernière : sinon on annulerait une autre passe
         run: () => {
-          if (this.state()?.journal.count === pass) void this.journalStep('undo');
+          const s = this.state();
+          if (s && appliedPasses(s) === pass) void this.journalStep('undo');
         },
       },
     });
@@ -617,6 +632,11 @@ export class Workspace {
 }
 
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** Les passes de destruction appliquées : les annulables, et celles fusionnées dans la base. */
+function appliedPasses(s: MoshState): number {
+  return s.journal.count + s.journal.merged;
+}
 
 /** Fait télécharger une adresse au navigateur, sous le nom que donne le serveur. */
 function download(url: string): void {

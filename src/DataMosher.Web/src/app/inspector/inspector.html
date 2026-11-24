@@ -267,7 +267,7 @@
             scrap-button
             variant="ghost"
             size="s"
-            [disabled]="!state.journal.canUndo || ws.busy()"
+            [disabled]="!ws.canResetJournal() || ws.busy()"
             (click)="ws.journalStep('reset')"
           >
             Tout annuler
