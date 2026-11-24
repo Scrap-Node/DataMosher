@@ -16,8 +16,10 @@ namespace DataMosher.Server.Tests;
 /// <summary>
 /// Les aperçus : ceux de la source sans le verrou de la vidéo et depuis l'I-frame
 /// qui les précède, ceux du rendu moshé par lots, les extractions partagées, et
-/// la fermeture d'une vidéo pendant une extraction. La vidéo est celle des
-/// tests de l'API : 40 frames, GOP de 10.
+/// la fermeture d'une vidéo pendant une extraction. Puis la lecture : la seule
+/// fenêtre de la source qu'elle montre, des clips entiers ou absents, et le
+/// disque qui ne garde que le récent. La vidéo est celle des tests de l'API :
+/// 40 frames, GOP de 10.
 /// </summary>
 public sealed class PreviewTests : IAsyncLifetime
 {
@@ -220,6 +222,132 @@ public sealed class PreviewTests : IAsyncLifetime
         Assert.Null(await session.OriginalImageAsync(3, CancellationToken.None));
         foreach (string url in new[] { "frames/3/original.jpg", $"frames/3/moshed.jpg?h={state.Hash}", "destruction/estimate?scope=All&frame=0&op=Xor&blockSize=64" })
             Assert.Equal(HttpStatusCode.NotFound, (await _client.GetAsync($"/api/videos/{state.Id}/{url}")).StatusCode);
+    }
+
+    // ---------- lecture ----------
+
+    [Fact]
+    public async Task Playback_ExtractsOnlyTheSourceFramesItShows_WithTheBytesOfAFullExtraction()
+    {
+        var (state, session) = await ImportAsync();
+        session.PlaybackWindow = 10;
+
+        // la fenêtre montre les frames 16 à 25 ; la source s'extrait par demi-fenêtres, de 15 à 29
+        var clip = await PostAsync<PlaybackDto>($"/api/videos/{state.Id}/playback?frame=21");
+        Assert.Equal((16, 26), (clip.Start, clip.End));
+        Assert.Equal(Enumerable.Range(16, 10), clip.Mapped);
+        Assert.Equal("o15-29", clip.OrigClip);
+        string orig = session.PlaybackDirectory(clip.OrigClip, "orig");
+        Assert.Equal(Enumerable.Range(15, 15).Select(i => $"{i}.jpg").Order(), Directory.GetFiles(orig).Select(Path.GetFileName).Order());
+
+        // une I-frame supprimée décale la fenêtre d'une frame : la même source sert de nouveau
+        var extractions = new ConcurrentQueue<string>();
+        session.BeforeExtraction = (what, _) =>
+        {
+            extractions.Enqueue(what);
+            return Task.CompletedTask;
+        };
+        await PostAsync<ActionResult>($"/api/videos/{state.Id}/frames/10/delete");
+        var shifted = await PostAsync<PlaybackDto>($"/api/videos/{state.Id}/playback?frame=21");
+        Assert.Equal(Enumerable.Range(16, 10), shifted.Mapped);
+        Assert.Equal("o15-29", shifted.OrigClip);
+        Assert.Equal(["lecture mosh"], extractions);
+        session.BeforeExtraction = null;
+
+        // ce que la lecture extrayait avant : toute la source, depuis le début
+        string full = Directory.CreateTempSubdirectory("datamosher-full-").FullName;
+        try
+        {
+            await FfmpegFrames.ExtractAllAsync(FfmpegRunner.Resolve(Path.GetTempPath()), session.SourceAviPath, full);
+            foreach (int frame in clip.Mapped)
+            {
+                Assert.Equal(File.ReadAllBytes(Path.Combine(full, $"{frame}.jpg")), File.ReadAllBytes(Path.Combine(orig, $"{frame}.jpg")));
+                var served = await _client.GetByteArrayAsync($"/api/videos/{state.Id}/playback/{clip.OrigClip}/orig/{frame}.jpg");
+                Assert.Equal(File.ReadAllBytes(Path.Combine(full, $"{frame}.jpg")), served);
+            }
+        }
+        finally
+        {
+            Directory.Delete(full, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Playback_ExtractsSourceAndMoshedAtTheSameTime()
+    {
+        var (state, session) = await ImportAsync();
+        int started = 0;
+        var both = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.BeforeExtraction = async (what, token) =>
+        {
+            if (!what.StartsWith("lecture", StringComparison.Ordinal)) return;
+            if (Interlocked.Increment(ref started) == 2) both.TrySetResult();
+            // l'une après l'autre, la première attendrait la seconde pour rien
+            await both.Task.WaitAsync(Patience, token);
+        };
+
+        var clip = await PostAsync<PlaybackDto>($"/api/videos/{state.Id}/playback?frame=0");
+        Assert.Equal(40, clip.End);
+        Assert.Equal(2, started);
+    }
+
+    [Fact]
+    public async Task AnInterruptedPreparation_LeavesNothingThatPassesForReady()
+    {
+        var (state, session) = await ImportAsync();
+        var hold = Hold(session);
+
+        using var abandon = new CancellationTokenSource();
+        var abandoned = _client.PostAsync($"/api/videos/{state.Id}/playback?frame=0", null, abandon.Token);
+        await hold.Entered.Task.WaitAsync(Patience);
+        abandon.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => abandoned);
+        await hold.Cancelled.Task.WaitAsync(Patience);
+
+        // la préparation suivante extrait tout, au lieu de prendre un dossier à moitié rempli pour un clip prêt
+        session.BeforeExtraction = null;
+        var clip = await PostAsync<PlaybackDto>($"/api/videos/{state.Id}/playback?frame=0");
+        Assert.Equal(40, Directory.GetFiles(session.PlaybackDirectory(clip.MoshClip, "mosh"), "*.jpg").Length);
+        Assert.Equal(40, Directory.GetFiles(session.PlaybackDirectory(clip.OrigClip, "orig"), "*.jpg").Length);
+        foreach (string dir in Directory.GetDirectories(Path.Combine(session.Directory, "playback")))
+            Assert.Empty(Directory.GetDirectories(dir, ".*"));
+    }
+
+    [Fact]
+    public async Task OnlyRecentClipsAndPreviews_StayOnTheDisk()
+    {
+        var (state, session) = await ImportAsync();
+        string video = $"/api/videos/{state.Id}";
+        var hashes = new List<string> { state.Hash };
+        foreach (string edit in new[] { "frames/10/delete", "frames/20/delete", "frames/30/delete", "frames/5/duplicate?times=3", "frames/6/duplicate?times=2" })
+            hashes.Add((await PostAsync<ActionResult>($"{video}/{edit}")).State.Hash);
+        Assert.Equal(6, hashes.Distinct().Count());
+
+        // un aperçu moshé et une lecture par état, du plus ancien au plus récent
+        for (int i = 1; i < hashes.Count; i++) await PostAsync<ActionResult>($"{video}/script/undo");
+        var clips = new List<PlaybackDto>();
+        for (int i = 0; i < hashes.Count; i++)
+        {
+            if (i > 0) await PostAsync<ActionResult>($"{video}/script/redo");
+            var current = (await _client.GetFromJsonAsync<MoshStateDto>(video, Json))!;
+            Assert.Equal(hashes[i], current.Hash);
+            await _client.GetByteArrayAsync($"{video}/frames/1/moshed.jpg?h={current.Hash}");
+            clips.Add(await PostAsync<PlaybackDto>($"{video}/playback?frame=0"));
+        }
+
+        // les deux derniers clips moshés, et la source, que toutes les lectures partagent
+        Assert.All(clips, c => Assert.Equal("o0-39", c.OrigClip));
+        string[] Kept() => Directory.GetDirectories(Path.Combine(session.Directory, "playback")).Select(Path.GetFileName).Order().ToArray()!;
+        string[] expected = new[] { clips[^2].MoshClip, clips[^1].MoshClip, "o0-39" }.Order().ToArray();
+        // les clips de trop partent en tâche de fond, après avoir quitté leur nom
+        Assert.Equal(expected, Kept().Where(name => !name.StartsWith('.')));
+        await WaitUntilAsync(() => Kept().SequenceEqual(expected));
+
+        // les aperçus moshés des quatre derniers états
+        var previewStates = Directory.GetFiles(Path.Combine(session.Directory, "cache-mosh"))
+            .Select(f => Path.GetFileName(f)[..Path.GetFileName(f).LastIndexOf('-')])
+            .Distinct().Order().ToArray();
+        Assert.Equal(hashes.TakeLast(MoshSession.KeptPreviewStates).Order().ToArray(), previewStates);
     }
 
     // ---------- outils ----------
