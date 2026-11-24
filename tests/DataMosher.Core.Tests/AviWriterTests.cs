@@ -87,6 +87,65 @@ public class AviWriterTests
         }
     }
 
+    // ---- la structure relevée à l'import, et les lectures anticipées ----
+
+    /// <summary>
+    /// La structure relevée comme à l'import, avant toute passe, rend les
+    /// octets de la référence après des passes qui fusionnent (plus de 20) :
+    /// pendant la fusion, une fois la base écrite, après des annuler. Les
+    /// lectures anticipées coupent frames et correctifs n'importe où.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Scripts))]
+    public async Task WriteAsync_From_The_Import_Layout_Gives_The_Reference_Bytes_After_Merged_Passes(string name)
+    {
+        foreach (var bytes in new[] { DefaultFixture.Value, OddFixture.Value })
+        {
+            using var buffer = FileBuffer.FromBytes("x.avi", (byte[])bytes.Clone());
+            var frames = AviIndex.Parse(buffer);
+            var layout = AviLayout.Read(buffer, frames);
+            var journal = new OperationJournal(buffer, new JournalOptions { MaxUndoSteps = 20 });
+            var mask = AviRegions.Build(frames, FrameScope.All);
+            for (int i = 1; i <= 23; i++)
+                journal.Apply(DestructionEngine.BuildBatch(buffer, new DestructionOptions { Seed = i, Density = 0.3, BlockSize = 8 }, mask));
+            Assert.Equal(3, journal.MergedPasses);
+
+            var script = Script(name);
+            await AssertSameAsReferenceAsync(buffer, layout, script, $"« {name} », {bytes.Length} o, 23 passes");
+            await journal.WaitForMergesAsync();
+            await AssertSameAsReferenceAsync(buffer, layout, script, $"« {name} », {bytes.Length} o, base écrite");
+            journal.Undo();
+            journal.Undo();
+            await AssertSameAsReferenceAsync(buffer, layout, script, $"« {name} », {bytes.Length} o, deux annuler");
+        }
+    }
+
+    private static async Task AssertSameAsReferenceAsync(FileBuffer buffer, AviLayout layout, SequenceScript script, string what)
+    {
+        var expected = ReferenceAviWriter.Render(buffer, script);
+        foreach (int chunk in new[] { 16, 4093, 1 << 20 })
+        {
+            foreach (int readAhead in new[] { 1, 7, 4096, 1 << 20 })
+            {
+                using var output = new MemoryStream();
+                await AviWriter.WriteAsync(buffer, layout, script, output, chunk, readAhead, CancellationToken.None);
+                Assert.True(expected.AsSpan().SequenceEqual(output.ToArray()),
+                    $"{what}, morceaux de {chunk} o, lectures de {readAhead} o : rendu différent");
+            }
+        }
+    }
+
+    [Fact]
+    public async Task WriteAsync_Refuses_A_Layout_From_Another_File()
+    {
+        using var buffer = FileBuffer.FromBytes("x.avi", DefaultFixture.Value);
+        using var other = FileBuffer.FromBytes("y.avi", OddFixture.Value);
+        using var output = new MemoryStream();
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            AviWriter.WriteAsync(buffer, AviLayout.Read(other, null), new SequenceScript(), output));
+        Assert.Equal(0, output.Length);
+    }
+
     [Fact]
     public async Task WriteAsync_Refuses_What_The_Render_In_Memory_Refused_Before_Writing_Anything()
     {
@@ -96,6 +155,8 @@ public class AviWriterTests
         var actual = await Assert.ThrowsAsync<AviFormatException>(() => AviWriter.WriteAsync(withAudio, new SequenceScript(), output));
         Assert.Equal(expected.Message, actual.Message);
         Assert.Equal(0, output.Length);
+        // relever la structure refuse de même : un fichier refusé ne le devient pas plus tard
+        Assert.Equal(expected.Message, Assert.Throws<AviFormatException>(() => AviLayout.Read(withAudio, null)).Message);
 
         var buffer = FileBuffer.FromBytes("x.avi", AviFixtures.Generate(frameCount: 3, gopSize: 5));
         var script = new SequenceScript();

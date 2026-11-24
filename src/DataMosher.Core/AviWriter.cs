@@ -25,11 +25,25 @@ namespace DataMosher.Core;
 /// montage avant d'écrire le premier octet, et rien n'est tenu en mémoire
 /// au-delà d'un morceau d'1 Mio. L'ancien rendu en mémoire coûtait environ
 /// trois fois la taille de l'AVI (DataMosher#10).
+///
+/// La structure du fichier (<see cref="AviLayout"/>) peut être relevée une
+/// fois, à l'import : une passe de destruction ne touche jamais aux en-têtes,
+/// à l'index ni aux en-têtes VOP (<see cref="AviRegions"/>), et le rendu n'a
+/// plus à relire ces milliers de petits morceaux à travers les couches du
+/// buffer. Les octets recopiés se lisent par blocs d'1 Mio, qui servent
+/// toutes les frames voisines.
 /// </summary>
 public static class AviWriter
 {
     /// <summary>Taille des écritures : autant de points où une annulation peut arrêter le rendu.</summary>
     private const int ChunkSize = 1024 * 1024;
+
+    /// <summary>
+    /// Taille des lectures de la source : une lecture à travers les couches du
+    /// buffer coûte un accès par couche, quelle que soit sa taille. Lues une à
+    /// une, les frames d'une longue vidéo en coûtaient des milliers.
+    /// </summary>
+    private const int ReadAheadSize = 1024 * 1024;
 
     /// <summary>
     /// Écrit le rendu dans <paramref name="destination"/>. Le buffer n'est pas
@@ -40,18 +54,38 @@ public static class AviWriter
     /// <exception cref="AviFormatException">Structure AVI non prise en charge.</exception>
     /// <exception cref="InvalidOperationException">Le script supprime toutes les frames.</exception>
     public static Task WriteAsync(FileBuffer source, SequenceScript script, Stream destination, CancellationToken ct = default) =>
-        WriteAsync(source, script, destination, ChunkSize, ct);
+        WriteAsync(source, null, script, destination, ChunkSize, ReadAheadSize, ct);
+
+    /// <summary>
+    /// Écrit le rendu à partir d'une structure déjà relevée, sans relire les
+    /// en-têtes ni l'index : mêmes octets que <see cref="WriteAsync(FileBuffer, SequenceScript, Stream, CancellationToken)"/>,
+    /// tant que <paramref name="layout"/> vient de ce fichier.
+    /// </summary>
+    /// <inheritdoc cref="WriteAsync(FileBuffer, SequenceScript, Stream, CancellationToken)"/>
+    public static Task WriteAsync(FileBuffer source, AviLayout layout, SequenceScript script, Stream destination, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(layout);
+        return WriteAsync(source, layout, script, destination, ChunkSize, ReadAheadSize, ct);
+    }
 
     /// <param name="chunkSize">Taille des morceaux écrits : réglable pour que les tests fassent
     /// tomber correctifs et frames à cheval sur deux morceaux.</param>
-    internal static async Task WriteAsync(FileBuffer source, SequenceScript script, Stream destination, int chunkSize, CancellationToken ct)
+    internal static Task WriteAsync(FileBuffer source, SequenceScript script, Stream destination, int chunkSize, CancellationToken ct) =>
+        WriteAsync(source, null, script, destination, chunkSize, ReadAheadSize, ct);
+
+    /// <param name="layout">La structure relevée à l'import ; null pour la relever ici, comme avant.</param>
+    /// <param name="chunkSize">Taille des morceaux écrits.</param>
+    /// <param name="readAhead">Taille des lectures de la source : réglable pour que les tests
+    /// fassent tomber frames et correctifs au bord d'une lecture.</param>
+    internal static async Task WriteAsync(
+        FileBuffer source, AviLayout? layout, SequenceScript script, Stream destination, int chunkSize, int readAhead, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(script);
         ArgumentNullException.ThrowIfNull(destination);
 
-        var plan = Plan(source, script);
-        using var output = new PatchingWriter(destination, plan.Patches, chunkSize);
+        var plan = Plan(source, layout ?? AviLayout.Read(source, frames: null), script);
+        using var output = new PatchingWriter(destination, plan.Patches, chunkSize, readAhead);
 
         // tout ce qui précède "movi", tel quel aux correctifs près
         await output.CopyAsync(source, 0, plan.MoviStart, ct).ConfigureAwait(false);
@@ -92,41 +126,12 @@ public static class AviWriter
     /// l'ancien rendu en mémoire, dans le même ordre, mais seulement des
     /// tailles et des offsets.
     /// </summary>
-    private static RenderPlan Plan(FileBuffer source, SequenceScript script)
+    private static RenderPlan Plan(FileBuffer source, AviLayout layout, SequenceScript script)
     {
-        var data = source.Current;
-        var chunks = Riff.Walk(data, 0, data.Length);
-        long length = data.Length;
-
-        var moviList = chunks.FirstOrDefault(c => c.ListType == "movi")
-            ?? throw new AviFormatException("Aucun LIST 'movi' trouvé.");
-        var idx1 = chunks.FirstOrDefault(c => c.Id == "idx1")
-            ?? throw new AviFormatException("Aucun chunk 'idx1' trouvé.");
-        var avih = chunks.FirstOrDefault(c => c.Id == "avih")
-            ?? throw new AviFormatException("Aucun chunk 'avih' trouvé.");
-
-        RiffChunk? videoStrh = null;
-        bool hasAudio = false;
-        foreach (var c in chunks)
-        {
-            if (c.Id != "strh") continue;
-            string fccType = ReadFourCc(data, c.DataStart);
-            if (fccType == "auds") hasAudio = true;
-            else if (fccType == "vids") videoStrh ??= c;
-        }
-        if (hasAudio)
-        {
-            throw new AviFormatException(
-                "Fichier avec piste audio : non pris en charge en v1 — la vidéo éditée se " +
-                "désynchroniserait d'une piste audio laissée intacte.");
-        }
-        if (videoStrh is null)
-            throw new AviFormatException("Aucun 'strh' de type 'vids' trouvé.");
-
-        // Réutilise AviIndex.Parse (même validation croisée idx1/VOP) plutôt
-        // que de faire confiance à une liste de frames fournie par
-        // l'appelant, potentiellement obsolète si le buffer a changé depuis.
-        var frames = AviIndex.Parse(source);
+        long length = source.Length;
+        if (length != layout.Length)
+            throw new ArgumentException("La structure relevée ne vient pas de ce fichier : la taille diffère.", nameof(layout));
+        var frames = layout.Frames;
 
         // Une entrée par chunk de sortie : les frames collées y figurent à leur
         // place, celles qui sont supprimées n'y figurent pas.
@@ -141,9 +146,9 @@ public static class AviWriter
         long idx1Chunk = 8 + records + (records & 1);
 
         // les trois plages recopiées, avec les bornes qu'avaient leurs tranches data[a..b]
-        long between = RangeLength(length, moviList.NextStart, idx1.Start);
-        long tail = RangeLength(length, idx1.NextStart, length);
-        long total = moviList.Start + moviChunk + between + idx1Chunk + tail;
+        long between = RangeLength(length, layout.MoviNextStart, layout.Idx1Start);
+        long tail = RangeLength(length, layout.Idx1NextStart, length);
+        long total = layout.MoviStart + moviChunk + between + idx1Chunk + tail;
         if (total - 8 > uint.MaxValue)
             throw new AviFormatException("Le rendu dépasserait 4 Gio, la taille maximale d'un AVI sans OpenDML.");
 
@@ -151,9 +156,9 @@ public static class AviWriter
         // offsets dans la source restent valides dans le rendu
         var patches = new List<Patch>
         {
-            new(avih.DataStart + 16, (uint)outputs.Count),      // avih.dwTotalFrames
-            new(videoStrh.DataStart + 32, (uint)outputs.Count), // strh.dwLength
-            new(4, (uint)(total - 8)),                          // taille RIFF globale
+            new(layout.AvihDataStart + 16, (uint)outputs.Count),      // avih.dwTotalFrames
+            new(layout.VideoStrhDataStart + 32, (uint)outputs.Count), // strh.dwLength
+            new(4, (uint)(total - 8)),                                // taille RIFF globale
         };
         foreach (var patch in patches)
         {
@@ -161,7 +166,7 @@ public static class AviWriter
                 throw new ArgumentOutOfRangeException(nameof(source), $"Correctif d'en-tête à l'offset {patch.Offset}, hors du rendu ({total} octets).");
         }
 
-        return new RenderPlan(moviList.Start, outputs, moviBody, moviList.NextStart, between, idx1.NextStart, tail, total, patches);
+        return new RenderPlan(layout.MoviStart, outputs, moviBody, layout.MoviNextStart, between, layout.Idx1NextStart, tail, total, patches);
     }
 
     /// <summary>Longueur de <c>[start, end)</c>, refusée comme l'aurait fait la tranche <c>data[start..end]</c>.</summary>
@@ -170,13 +175,6 @@ public static class AviWriter
         if ((ulong)end > (ulong)length || (ulong)start > (ulong)end)
             throw new ArgumentOutOfRangeException(nameof(start), $"Plage [{start}, {end}) hors du fichier ({length} octets).");
         return end - start;
-    }
-
-    private static string ReadFourCc(ByteView data, long pos)
-    {
-        Span<byte> fourCc = stackalloc byte[4];
-        data.Read(pos, fourCc);
-        return Encoding.ASCII.GetString(fourCc);
     }
 
     private sealed record RenderPlan(
@@ -198,7 +196,7 @@ public static class AviWriter
     /// octets qu'ils recouvrent au moment où ils partent : dans l'ordre de la
     /// liste, le dernier l'emporte s'ils se chevauchent.
     /// </summary>
-    private sealed class PatchingWriter(Stream destination, IReadOnlyList<Patch> patches, int chunkSize) : IDisposable
+    private sealed class PatchingWriter(Stream destination, IReadOnlyList<Patch> patches, int chunkSize, int readAhead) : IDisposable
     {
         // au moins une entrée d'idx1, le plus long de ce qui s'écrit d'un bloc
         private readonly int _capacity = Math.Max(16, chunkSize);
@@ -206,6 +204,12 @@ public static class AviWriter
         private readonly byte[] _scratch = new byte[16];
         private int _count;
         private long _position;
+
+        // la dernière lecture de la source, que les morceaux suivants reprennent
+        private readonly int _readAhead = Math.Max(1, readAhead);
+        private byte[]? _ahead;
+        private long _aheadStart;
+        private int _aheadCount;
 
         private byte[] Buffer => _buffer ?? throw new ObjectDisposedException(nameof(PatchingWriter));
 
@@ -285,12 +289,33 @@ public static class AviWriter
             }
         }
 
-        // hors des méthodes async : un Span n'y survit pas à un await
-        private static void CopySource(FileBuffer source, long offset, Span<byte> destination) =>
-            source.Current.Read(offset, destination);
+        /// <summary>
+        /// Les octets de la source, servis par la dernière lecture quand elle
+        /// les contient : les frames sont contiguës dans la source, une lecture
+        /// d'1 Mio en sert des dizaines. Un morceau plus long se lit directement.
+        /// Hors des méthodes async : un Span n'y survit pas à un await.
+        /// </summary>
+        private void CopySource(FileBuffer source, long offset, Span<byte> destination)
+        {
+            if (destination.Length >= _readAhead)
+            {
+                source.Current.Read(offset, destination);
+                return;
+            }
+            if (_ahead is null || offset < _aheadStart || offset + destination.Length > _aheadStart + _aheadCount)
+            {
+                _ahead ??= ArrayPool<byte>.Shared.Rent(_readAhead);
+                _aheadStart = offset;
+                _aheadCount = (int)Math.Min(_readAhead, source.Length - offset);
+                source.Current.Read(offset, _ahead.AsSpan(0, _aheadCount));
+            }
+            _ahead.AsSpan((int)(offset - _aheadStart), destination.Length).CopyTo(destination);
+        }
 
         public void Dispose()
         {
+            if (_ahead is not null) ArrayPool<byte>.Shared.Return(_ahead);
+            _ahead = null;
             if (_buffer is null) return;
             ArrayPool<byte>.Shared.Return(_buffer);
             _buffer = null;
