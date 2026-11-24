@@ -49,6 +49,23 @@ describe('ViewWindow', () => {
     expect(v.magnification).toBeCloseTo(5);
   });
 
+  it('donne la fenêtre entière pour une borne qui n’est pas un nombre, comme le cœur', () => {
+    for (const v of [
+      new ViewWindow(Number.NaN, 0.5),
+      new ViewWindow(0.5, Number.NaN),
+      new ViewWindow(Number.NaN, Number.NaN),
+      new ViewWindow(Infinity, Infinity),
+    ]) {
+      expect(v.isFull).toBe(true);
+      expect(v.start).toBe(0);
+    }
+    const v = new ViewWindow(0.2, 0.4);
+    expect(v.zoomAt(Number.NaN, 2)).toBe(v);
+    expect(v.zoomAt(0.3, 2, Number.NaN).span).toBeCloseTo(0.1);
+    expect(v.panBy(Number.NaN)).toBe(v);
+    expect(v.centeredOn(Number.NaN)).toBe(v);
+  });
+
   it('convertit entre fraction du signal et position dans la vue', () => {
     const v = new ViewWindow(0.25, 0.75);
     expect(v.toView(0.5)).toBeCloseTo(0.5);
