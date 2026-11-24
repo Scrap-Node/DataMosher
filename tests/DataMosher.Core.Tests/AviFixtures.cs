@@ -38,6 +38,21 @@ internal static class AviFixtures
         return RunFfmpegToFile(args, extension: "avi");
     }
 
+    /// <summary>
+    /// Comme <see cref="Generate"/>, à une cadence donnée en fraction, comme
+    /// ffmpeg l'écrit (<c>30000/1001</c> : 29,97 im/s) : le "strh" porte alors
+    /// 1001/30000, et "avih" une durée de frame arrondie à la microseconde.
+    /// </summary>
+    public static byte[] GenerateAtRate(int frameCount, int gopSize, string rate, int width = 32, int height = 32)
+    {
+        string[] args =
+        [
+            "-f", "lavfi", "-i", $"testsrc=size={width}x{height}:rate={rate}", "-frames:v", Inv(frameCount),
+            "-c:v", "mpeg4", "-vtag", "XVID", "-g", Inv(gopSize), "-qscale:v", "5",
+        ];
+        return RunFfmpegToFile(args, extension: "avi");
+    }
+
     /// <summary>Comme <see cref="Generate"/>, mais avec une piste audio
     /// (sinus, PCM) en plus — pour exercer le rejet des fichiers avec audio
     /// côté <see cref="AviWriter"/>.</summary>

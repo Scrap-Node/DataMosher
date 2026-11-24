@@ -69,4 +69,37 @@ public class FrameCacheTests
         var cache = new FrameCache(Path.Combine(Path.GetTempPath(), $"datamosher-cache-unused-{Guid.NewGuid():N}"));
         cache.Clear(); // pas d'exception même si le dossier n'a jamais existé
     }
+
+    [Fact]
+    public void An_Entry_Being_Written_Is_Invisible_Until_It_Is_Committed()
+    {
+        var cache = new FrameCache(Path.Combine(Path.GetTempPath(), $"datamosher-cache-{Guid.NewGuid():N}"));
+        try
+        {
+            string temp = cache.TempPathFor("f12");
+            File.WriteAllBytes(temp, [1, 2]);
+            Assert.False(cache.TryGet("f12", out _));
+
+            string path = cache.Commit(temp, "f12");
+            Assert.True(cache.TryGet("f12", out string found));
+            Assert.Equal(path, found);
+            Assert.False(File.Exists(temp));
+            Assert.Equal([1, 2], File.ReadAllBytes(path));
+
+            // une seconde extraction de la même image garde la première, et ne laisse rien derrière elle
+            string again = cache.TempPathFor("f12");
+            File.WriteAllBytes(again, [1, 2]);
+            Assert.Equal(path, cache.Commit(again, "f12"));
+            Assert.False(File.Exists(again));
+            Assert.Single(Directory.GetFiles(cache.Directory));
+
+            // rien d'écrit : rien de publié
+            Assert.Throws<FileNotFoundException>(() => cache.Commit(cache.TempPathFor("f13"), "f13"));
+            Assert.False(cache.TryGet("f13", out _));
+        }
+        finally
+        {
+            cache.Clear();
+        }
+    }
 }
