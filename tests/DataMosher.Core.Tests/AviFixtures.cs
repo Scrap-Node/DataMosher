@@ -70,6 +70,40 @@ internal static class AviFixtures
         return RunFfmpegToFile(args, extension: "mp4");
     }
 
+    /// <summary>
+    /// Une source à cadence variable, comme une vidéo de téléphone : une frame
+    /// sur sept manque, et les timestamps gardent les trous
+    /// (<c>-fps_mode vfr</c>). 10 im/s nominales, <paramref name="seconds"/>
+    /// secondes.
+    /// </summary>
+    public static byte[] GenerateVfrMp4Source(int seconds = 3)
+    {
+        string[] args =
+        [
+            "-f", "lavfi", "-i", $"testsrc=duration={Inv(seconds)}:size=160x120:rate=10",
+            "-vf", "select='not(eq(mod(n\\,7)\\,3))'", "-fps_mode", "vfr",
+            "-c:v", "mpeg4",
+        ];
+        return RunFfmpegToFile(args, extension: "mp4");
+    }
+
+    /// <summary>
+    /// Un AVI à B-frames. L'AVI ne porte pas de timestamps de présentation :
+    /// ffmpeg en déduit qui ont des trous, comme ceux d'une source à cadence
+    /// variable. MPEG-4 natif, jamais libx264 (voir <see cref="GenerateMp4Source"/>) :
+    /// un AVI H.264 à B-frames a les mêmes trous.
+    /// </summary>
+    public static byte[] GenerateAviWithBFrames(int frameCount = 20, int fps = 10)
+    {
+        double duration = frameCount / (double)fps;
+        string[] args =
+        [
+            "-f", "lavfi", "-i", $"testsrc=duration={Inv(duration)}:size=160x120:rate={fps}",
+            "-c:v", "mpeg4", "-bf", "2",
+        ];
+        return RunFfmpegToFile(args, extension: "avi");
+    }
+
     /// <summary>Sortie d'erreur de <see cref="Decode"/> — vide si et
     /// seulement si le décodage n'a rien signalé. Bon oracle pour un fichier
     /// SAIN (c'est exactement ce qui a validé l'approche pendant l'analyse
