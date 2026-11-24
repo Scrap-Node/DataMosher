@@ -131,10 +131,19 @@ public sealed class MoshSessionStore : IDisposable
         }
     }
 
-    /// <summary>À l'arrêt de l'application, tout le dossier de travail part.</summary>
+    /// <summary>
+    /// À l'arrêt de l'application, tout le dossier de travail part. Chaque
+    /// vidéo lâche d'abord son buffer, qui attend ses fusions et ses
+    /// suppressions en tâche de fond : rien ne s'écrit ni ne s'efface plus
+    /// dans le dossier pendant qu'on le supprime.
+    /// </summary>
     public void Dispose()
     {
-        foreach (var session in _sessions.Values) session.DiscardExport();
+        foreach (var session in _sessions.Values)
+        {
+            session.DiscardExport();
+            session.Dispose();
+        }
         _sessions.Clear();
         TryDelete(Root);
     }

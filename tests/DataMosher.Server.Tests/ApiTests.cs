@@ -213,6 +213,61 @@ public sealed class ApiTests : IAsyncLifetime
         Assert.False(reset.State.Journal.CanRedo);
     }
 
+    /// <summary>
+    /// Une passe s'applique au journal seule : le cœur (0.7.1) refuse une
+    /// écriture concurrente d'une autre. Les passes demandées en même temps
+    /// passent une à une par le verrou de la vidéo, et s'appliquent toutes.
+    /// </summary>
+    [Fact]
+    public async Task PassesRequestedTogether_AreAllApplied_OneAtATime()
+    {
+        var state = await ImportAsync(gop: 10);
+        var requests = Enumerable.Range(1, 6).Select(seed => _client.PostAsJsonAsync(
+            $"/api/videos/{state.Id}/destruction",
+            new DestructionRequest(FrameScope.All, 0, DataGlitchCore.Core.DestructionOperator.Xor, 0.2, 16, 0xFF, 0xFF, 1, 8, seed),
+            Json)).ToList();
+        foreach (var response in await Task.WhenAll(requests))
+        {
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.True((await response.Content.ReadFromJsonAsync<ActionResult>(Json))!.Changed);
+        }
+        var after = await _client.GetFromJsonAsync<MoshStateDto>($"/api/videos/{state.Id}", Json);
+        Assert.Equal(6, after!.Journal.Count);
+    }
+
+    /// <summary>
+    /// Revenir à l'original supprime les fichiers des passes en tâche de fond
+    /// (cœur 0.7.1). Fermer la vidéo juste après attend ces suppressions avant
+    /// de supprimer son dossier, et à l'arrêt, tout le dossier de travail part.
+    /// </summary>
+    [Fact]
+    public async Task ClosingRightAfterAReset_LeavesNothingBehind()
+    {
+        foreach (bool shutdown in new[] { false, true })
+        {
+            var state = await ImportAsync(gop: 10);
+            string video = $"/api/videos/{state.Id}";
+            for (int seed = 1; seed <= 23; seed++)
+            {
+                var request = new DestructionRequest(FrameScope.All, 0, DataGlitchCore.Core.DestructionOperator.Xor, 0.3, 8, 0xFF, 0xFF, 1, 8, seed);
+                (await _client.PostAsJsonAsync($"{video}/destruction", request, Json)).EnsureSuccessStatusCode();
+            }
+            Assert.True((await PostAsync<ActionResult>($"{video}/destruction/reset")).Changed);
+
+            string dir = Path.Combine(Store.Root, state.Id);
+            if (shutdown)
+            {
+                Store.Dispose();
+                Assert.False(Directory.Exists(Store.Root));
+            }
+            else
+            {
+                Assert.True(Store.Remove(state.Id));
+                Assert.False(Directory.Exists(dir));
+            }
+        }
+    }
+
     // ---------- aperçus, lecture, export ----------
 
     [Fact]
