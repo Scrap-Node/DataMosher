@@ -177,6 +177,15 @@ export class Workspace {
   });
 
   /**
+   * Les passes de destruction appliquées, fusionnées comprises : le nombre
+   * que donnent la barre d'état et le toast d'une passe.
+   */
+  readonly appliedPasses = computed(() => {
+    const s = this.state();
+    return s ? appliedPasses(s) : 0;
+  });
+
+  /**
    * « Tout annuler » a quelque chose à retirer : une passe annulable, ou des
    * passes fusionnées, qui restent appliquées une fois toutes les autres annulées.
    */

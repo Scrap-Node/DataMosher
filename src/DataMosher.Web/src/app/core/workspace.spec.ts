@@ -121,6 +121,8 @@ describe('Workspace, retours par toast', () => {
 
     const [item] = toast.items();
     expect(item.message).toBe('Passe 25 appliquée');
+    // la barre d'état compte comme le toast
+    expect(ws.appliedPasses()).toBe(25);
     toast.act(item.id);
     await vi.waitFor(() => expect(api.journalStep).toHaveBeenCalledWith('v1', 'undo'));
   });
