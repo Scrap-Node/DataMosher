@@ -64,15 +64,18 @@ public sealed class FrameCache(string directory)
     {
         string path = PathFor(key);
         if (!File.Exists(tempPath)) throw new FileNotFoundException("Aucune image écrite pour cette entrée du cache.");
-        try
+        Retry.WhileLocked(() =>
         {
-            File.Move(tempPath, path, overwrite: false);
-        }
-        catch (IOException) when (File.Exists(path))
-        {
-            // publiée entre-temps par une autre extraction, des mêmes octets
-            File.Delete(tempPath);
-        }
+            try
+            {
+                File.Move(tempPath, path, overwrite: false);
+            }
+            catch (IOException) when (File.Exists(path))
+            {
+                // publiée entre-temps par une autre extraction, des mêmes octets
+                File.Delete(tempPath);
+            }
+        });
         return path;
     }
 
