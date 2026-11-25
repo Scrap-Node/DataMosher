@@ -644,6 +644,21 @@ export class Workspace {
 
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+/** Fait télécharger une adresse au navigateur, sous le nom que donne le serveur. */
+function download(url: string): void {
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = '';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+
+function message(e: unknown): string {
+  if (e instanceof ApiError) return e.message;
+  return e instanceof Error ? e.message : String(e);
+}
+
 /** Ce dont dépend l'estimation d'une passe. */
 interface EstimateQuery {
   id: string;
@@ -667,19 +682,4 @@ function sameEstimateQuery(a: EstimateQuery | null, b: EstimateQuery | null): bo
       a.blockSize === b.blockSize &&
       a.retry === b.retry)
   );
-}
-
-/** Fait télécharger une adresse au navigateur, sous le nom que donne le serveur. */
-function download(url: string): void {
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = '';
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-}
-
-function message(e: unknown): string {
-  if (e instanceof ApiError) return e.message;
-  return e instanceof Error ? e.message : String(e);
 }
