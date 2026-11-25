@@ -507,9 +507,14 @@ public sealed class MoshSession : IDisposable
         {
             if (BeforeExtraction is { } hook) await hook($"lecture {kind}", ct);
             await extract(temp);
-            System.IO.Directory.Move(temp, dir);
+            // Sous Windows, un antivirus ou l'indexeur qui lit encore un JPEG
+            // tout juste écrit fait refuser le renommage un instant : on retente
+            Retry.WhileLocked(() =>
+            {
+                if (!System.IO.Directory.Exists(dir)) System.IO.Directory.Move(temp, dir);
+            });
         }
-        catch (IOException) when (System.IO.Directory.Exists(dir))
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && System.IO.Directory.Exists(dir))
         {
             // publié entre-temps
         }
