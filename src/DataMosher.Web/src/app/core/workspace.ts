@@ -232,6 +232,28 @@ export class Workspace {
     return this.api.moshedImage(s.id, this.currentFrame(), s.hash, this.slot());
   });
 
+  /** Ce dont l'estimation dépend : rien d'autre ne la redemande. */
+  private readonly estimateQuery = computed(
+    (): EstimateQuery | null => {
+      const s = this.state();
+      if (!s) return null;
+      const scope = this.scope();
+      return {
+        id: s.id,
+        scope,
+        frame: scope === 'CurrentFrame' ? this.currentFrame() : 0,
+        operator: this.operator(),
+        blockSize: this.blockSize(),
+        // après un échec, la prochaine action ou le prochain pas la redemandent
+        retry: this.estimateFailed() ? `${s.hash}|${this.currentFrame()}` : '',
+      };
+    },
+    { equal: sameEstimateQuery },
+  );
+
+  /** La dernière estimation a échoué : elle ne reste pas figée. */
+  private readonly estimateFailed = signal(false);
+
   readonly destructionReadout = computed(() => {
     const e = this.estimate();
     if (!e) return '';
@@ -253,20 +275,15 @@ export class Workspace {
     // À la pause, la place atteinte devient la place courante
     this.player.onPause = (place) => this.moveTo(place);
 
-    // L'estimation suit la portée, l'opérateur, la taille de bloc et la frame
-    // courante, un appel à la fois
+    // L'estimation suit la vidéo, la portée, l'opérateur et la taille de bloc,
+    // un appel à la fois. Pas les éditions : le masque ne dépend que des frames
+    // de l'import. Ni la frame courante, sauf pour la portée qui la vise.
     let timer: ReturnType<typeof setTimeout> | undefined;
     effect(() => {
-      const s = this.state();
-      const request = [
-        this.scope(),
-        this.currentFrame(),
-        this.operator(),
-        this.blockSize(),
-      ] as const;
+      const query = this.estimateQuery();
       clearTimeout(timer);
-      if (!s) return;
-      timer = setTimeout(() => untracked(() => void this.refreshEstimate(s.id, ...request)), 120);
+      if (!query) return;
+      timer = setTimeout(() => untracked(() => void this.refreshEstimate(query)), 120);
     });
   }
 
@@ -641,18 +658,27 @@ export class Workspace {
     this.passToast = null;
   }
 
-  private async refreshEstimate(
-    id: string,
-    scope: Scope,
-    frame: number,
-    op: Operator,
-    blockSize: number,
-  ) {
+  /**
+   * Une réponse qui arrive après que la question a changé (une autre portée,
+   * une autre vidéo) ne s'affiche pas : une réponse lente ne remplace pas une
+   * plus récente.
+   */
+  private async refreshEstimate(query: EstimateQuery) {
     try {
-      const estimate = await this.api.estimate(id, scope, frame, op, blockSize);
-      if (this.state()?.id === id) this.estimate.set(estimate);
+      const estimate = await this.api.estimate(
+        query.id,
+        query.scope,
+        query.frame,
+        query.operator,
+        query.blockSize,
+      );
+      if (!sameEstimateQuery(this.estimateQuery(), query)) return;
+      this.estimate.set(estimate);
+      this.estimateFailed.set(false);
     } catch {
+      if (!sameEstimateQuery(this.estimateQuery(), query)) return;
       this.estimate.set(null);
+      this.estimateFailed.set(true);
     }
   }
 }
@@ -677,4 +703,29 @@ function download(url: string): void {
 function message(e: unknown): string {
   if (e instanceof ApiError) return e.message;
   return e instanceof Error ? e.message : String(e);
+}
+
+/** Ce dont dépend l'estimation d'une passe. */
+interface EstimateQuery {
+  id: string;
+  scope: Scope;
+  frame: number;
+  operator: Operator;
+  blockSize: number;
+  /** Vide, sauf après un échec : l'état et la frame courante, pour la redemander quand ils changent. */
+  retry: string;
+}
+
+function sameEstimateQuery(a: EstimateQuery | null, b: EstimateQuery | null): boolean {
+  return (
+    a === b ||
+    (!!a &&
+      !!b &&
+      a.id === b.id &&
+      a.scope === b.scope &&
+      a.frame === b.frame &&
+      a.operator === b.operator &&
+      a.blockSize === b.blockSize &&
+      a.retry === b.retry)
+  );
 }
