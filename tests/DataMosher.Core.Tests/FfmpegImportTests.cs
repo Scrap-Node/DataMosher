@@ -33,12 +33,14 @@ public class FfmpegImportTests
     /// Une source à cadence variable, ou un AVI à B-frames, a des trous dans
     /// ses timestamps. ffmpeg les comblait par des chunks vides, qu'AviIndex
     /// refusait (« aucun en-tête VOP ») : l'import échouait. Chaque trou est
-    /// maintenant une vraie frame, et la vidéo garde sa durée.
+    /// maintenant une vraie frame. La source à cadence variable garde sa
+    /// durée (3 s, 30 frames à 10 im/s) ; l'AVI à B-frames garde ses
+    /// 20 frames, sans copie de la première en tête.
     /// </summary>
     [Theory]
-    [InlineData("cadence variable", 30, 30)]
-    [InlineData("AVI à B-frames", 20, 21)]
-    public async Task ImportAsync_Fills_Timestamp_Gaps_With_Real_Frames(string kind, int minFrames, int maxFrames)
+    [InlineData("cadence variable", 30)]
+    [InlineData("AVI à B-frames", 20)]
+    public async Task ImportAsync_Fills_Timestamp_Gaps_With_Real_Frames(string kind, int expectedFrames)
     {
         var runner = FfmpegRunner.Resolve(Directory.CreateTempSubdirectory("datamosher-noembed-").FullName);
         string source = kind == "cadence variable"
@@ -53,12 +55,38 @@ public class FfmpegImportTests
             using var buffer = FileBuffer.FromBytes("import.avi", File.ReadAllBytes(output));
             var frames = AviIndex.Parse(buffer);
 
-            // la durée est gardée, et chaque chunk se décode en une frame
-            Assert.InRange(frames.Count, minFrames, maxFrames);
+            Assert.Equal(expectedFrames, frames.Count);
             Assert.DoesNotContain(frames, f => f.Length == 0);
+            // chaque chunk se décode en une frame
             var decoded = AviFixtures.Decode(buffer.Current.ReadAll());
             Assert.True(decoded.Clean, decoded.Stderr);
             Assert.Equal(frames.Count, decoded.DecodedFrames);
+        }
+        finally
+        {
+            File.Delete(source);
+            File.Delete(output);
+        }
+    }
+
+    /// <summary>
+    /// Une vidéo qui démarre après l'audio (0,5 s ici) commence à 0 une fois
+    /// importée : l'audio part, et la cadence constante ne comble pas ce
+    /// début par des copies figées de la première frame.
+    /// </summary>
+    [Fact]
+    public async Task ImportAsync_Starts_A_Late_Video_At_Its_First_Frame()
+    {
+        var runner = FfmpegRunner.Resolve(Directory.CreateTempSubdirectory("datamosher-noembed-").FullName);
+        string source = WriteTemp(AviFixtures.GenerateMp4WithLateVideo(seconds: 3, delay: 0.5), "mp4");
+        string output = TempPathFor("avi");
+
+        try
+        {
+            await FfmpegImport.ImportAsync(runner, source, output, new ImportOptions { GopSize = 5 });
+
+            using var buffer = FileBuffer.FromBytes("import.avi", File.ReadAllBytes(output));
+            Assert.Equal(30, AviIndex.Parse(buffer).Count);
         }
         finally
         {

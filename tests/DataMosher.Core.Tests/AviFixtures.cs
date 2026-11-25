@@ -88,6 +88,22 @@ internal static class AviFixtures
     }
 
     /// <summary>
+    /// Une vidéo qui démarre <paramref name="delay"/> s après son audio, comme
+    /// souvent à la sortie d'un téléphone ou d'un montage : 10 im/s,
+    /// <paramref name="seconds"/> secondes de vidéo. MPEG-4 et AAC natifs.
+    /// </summary>
+    public static byte[] GenerateMp4WithLateVideo(int seconds = 3, double delay = 0.5)
+    {
+        string[] args =
+        [
+            "-f", "lavfi", "-i", $"sine=duration={Inv(seconds + delay)}",
+            "-itsoffset", Inv(delay), "-f", "lavfi", "-i", $"testsrc=duration={Inv(seconds)}:size=160x120:rate=10",
+            "-map", "1:v", "-map", "0:a", "-c:v", "mpeg4", "-c:a", "aac",
+        ];
+        return RunFfmpegToFile(args, extension: "mp4");
+    }
+
+    /// <summary>
     /// Un AVI à B-frames. L'AVI ne porte pas de timestamps de présentation :
     /// ffmpeg en déduit qui ont des trous, comme ceux d'une source à cadence
     /// variable. MPEG-4 natif, jamais libx264 (voir <see cref="GenerateMp4Source"/>) :
