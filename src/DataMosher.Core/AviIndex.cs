@@ -39,8 +39,19 @@ public sealed record VideoFrame(int Number, long Offset, int Length, bool IsKeyf
     /// décodage (donc moins de frames en sortie qu'attendu), un vop_quant
     /// corrompu la transforme en bruit plutôt que la bavure macrobloc
     /// recherchée. Mesuré nécessaire par test, pas supposé — voir
-    /// AviRegionsTests.</summary>
+    /// AviRegionsTests. C'est le minimum : voir <see cref="HeaderGuard"/>.</summary>
     public const int VopHeaderGuard = 8;
+
+    /// <summary>
+    /// Octets protégés après <see cref="VopOffset"/> : <see cref="VopHeaderGuard"/>,
+    /// ou tout l'en-tête VOP s'il est plus long. Il l'est quand la base de
+    /// temps est fine : à 30000/1001, vop_time_increment s'écrit sur 15 bits et
+    /// l'en-tête d'une P-frame déborde sur le 9e octet, jusqu'au bout de
+    /// vop_fcode_forward ; une passe qui le mettait à 0 faisait jeter la frame
+    /// au décodage. <see cref="AviIndex.Parse(ByteView)"/> le mesure frame par
+    /// frame ; sans VOL lisible, il reste à <see cref="VopHeaderGuard"/>.
+    /// </summary>
+    public int HeaderGuard { get; init; } = VopHeaderGuard;
 
     /// <summary>Offset du premier octet de charge utile (après l'entête de
     /// 8 octets du chunk).</summary>
@@ -49,13 +60,13 @@ public sealed record VideoFrame(int Number, long Offset, int Length, bool IsKeyf
     /// <summary>Premier octet réellement destructible sans risquer de
     /// perturber le ré-analyse RIFF/idx1/VOP du fichier — voir la preuve
     /// dans le plan (§3, "Construire le masque depuis l'AVI").</summary>
-    public long DestroyableStart => PayloadStart + VopOffset + VopHeaderGuard;
+    public long DestroyableStart => PayloadStart + VopOffset + HeaderGuard;
 
     /// <summary>Longueur de la zone destructible — PEUT ÊTRE NÉGATIVE OU
     /// NULLE pour une frame trop courte pour porter le préfixe protégé
     /// (typiquement une I-frame minuscule) : à l'appelant de l'écarter,
     /// voir <see cref="AviRegions.Build"/>.</summary>
-    public int DestroyableLength => Length - VopOffset - VopHeaderGuard;
+    public int DestroyableLength => Length - VopOffset - HeaderGuard;
 }
 
 public sealed class AviFormatException : Exception
@@ -92,7 +103,14 @@ public static class AviIndex
     /// l'index "idx1" et le début de chaque frame, jusqu'à son en-tête VOP :
     /// jamais le fichier entier.
     /// </summary>
-    public static IReadOnlyList<VideoFrame> Parse(ByteView data)
+    public static IReadOnlyList<VideoFrame> Parse(ByteView data) => Parse(data, headers: null);
+
+    /// <summary>
+    /// <see cref="Parse(ByteView)"/>, qui range aussi dans <paramref name="headers"/>
+    /// l'en-tête VOP lu pour chaque frame (null s'il n'a pas pu l'être) : de
+    /// quoi le comparer à ce que lit le décodeur de ffmpeg.
+    /// </summary>
+    internal static IReadOnlyList<VideoFrame> Parse(ByteView data, List<VopHeader?>? headers)
     {
         ArgumentNullException.ThrowIfNull(data);
 
@@ -149,6 +167,11 @@ public static class AviIndex
                 "Plusieurs flux vidéo détectés dans 'movi' — non pris en charge (v1 suppose un seul flux vidéo).");
         }
 
+        // L'en-tête VOL en vigueur, qui fixe la longueur des en-têtes VOP : celui
+        // du "strf" s'il y en a un, puis celui que chaque I-frame répète devant
+        // son VOP (c'est là que ffmpeg l'écrit dans un AVI).
+        var vol = ReadGlobalVol(data, chunks);
+
         var frames = new List<VideoFrame>(videoChunks.Count);
         for (int i = 0; i < videoChunks.Count; i++)
         {
@@ -160,9 +183,9 @@ public static class AviIndex
             }
 
             // un chunk vidéo de plus de 2 Gio n'existe pas sans OpenDML, refusé plus haut
-            var vop = ReadVop(data, chunk.DataStart, (int)chunk.DataSize)
+            var vop = ReadVop(data, chunk.DataStart, (int)chunk.DataSize, ref vol)
                 ?? throw new AviFormatException($"Frame {i} (offset {chunk.Start}) : aucun en-tête VOP (00 00 01 B6) trouvé.");
-            var (vopType, vopOffset) = vop;
+            var (vopType, vopOffset, header) = vop;
 
             bool vopKeyframe = vopType == FrameType.I;
             if (vopKeyframe != idxKeyframe)
@@ -177,7 +200,13 @@ public static class AviIndex
                     $"Frame {i} (offset {chunk.Start}) : type {vopType} non pris en charge en v1 (I/P uniquement).");
             }
 
-            frames.Add(new VideoFrame(i, chunk.Start, (int)chunk.DataSize, IsKeyframe: vopKeyframe, Type: vopType, VopOffset: vopOffset));
+            frames.Add(new VideoFrame(i, chunk.Start, (int)chunk.DataSize, IsKeyframe: vopKeyframe, Type: vopType, VopOffset: vopOffset)
+            {
+                HeaderGuard = header is null
+                    ? VideoFrame.VopHeaderGuard
+                    : Math.Max(VideoFrame.VopHeaderGuard, (header.Bits + 7) / 8),
+            });
+            headers?.Add(header);
         }
 
         return frames;
@@ -266,15 +295,51 @@ public static class AviIndex
     /// type — renvoie aussi l'offset auquel il a été trouvé (0 pour une
     /// P-frame ordinaire, positif pour une I-frame précédée des en-têtes
     /// VOL/VOS), dont <see cref="VideoFrame.VopOffset"/> a besoin pour
-    /// savoir jusqu'où protéger le début du payload.</summary>
-    private static (FrameType Type, int Offset)? ReadVop(ByteView data, long payloadStart, int payloadLength)
+    /// savoir jusqu'où protéger le début du payload. Et l'en-tête VOP lu
+    /// d'après <paramref name="vol"/>, dont dépend <see cref="VideoFrame.HeaderGuard"/>
+    /// (null sans VOL lisible) ; un en-tête VOL devant le VOP remplace <paramref name="vol"/>.</summary>
+    private static (FrameType Type, int Offset, VopHeader? Header)? ReadVop(
+        ByteView data, long payloadStart, int payloadLength, ref VolHeader? vol)
     {
         int idx = IndexOfVop(data, payloadStart, payloadLength);
         if (idx < 0 || idx + 4 >= payloadLength) return null;
-        Span<byte> codingByte = stackalloc byte[1];
-        data.Read(payloadStart + idx + 4, codingByte);
-        int codingType = (codingByte[0] >> 6) & 0b11;
-        return ((FrameType)codingType, idx);
+
+        // en une lecture : ce qui précède le VOP (le VOL d'une I-frame), puis l'en-tête VOP
+        int prefix = Math.Min(idx, VopSearchWindow);
+        int count = Math.Min(payloadLength - (idx - prefix), prefix + 4 + Mpeg4Headers.VopHeaderWindow);
+        Span<byte> bytes = count <= 256 ? stackalloc byte[count] : new byte[count];
+        data.Read(payloadStart + idx - prefix, bytes);
+
+        var before = bytes[..prefix];
+        if (Mpeg4Headers.HasVol(before)) vol = Mpeg4Headers.ParseVol(before);
+        var header = vol is null ? null : Mpeg4Headers.ParseVop(bytes[prefix..], vol);
+
+        int codingType = (bytes[prefix + 4] >> 6) & 0b11;
+        return ((FrameType)codingType, idx, header);
+    }
+
+    /// <summary>
+    /// L'en-tête VOL global d'un AVI, que certains encodeurs rangent dans le
+    /// "strf" du flux vidéo, après son BITMAPINFOHEADER (40 octets) ; null
+    /// s'il n'y en a pas, ce qui est le cas des AVI de ffmpeg.
+    /// </summary>
+    private static VolHeader? ReadGlobalVol(ByteView data, IReadOnlyList<RiffChunk> chunks)
+    {
+        Span<byte> type = stackalloc byte[4];
+        for (int i = 0; i + 1 < chunks.Count; i++)
+        {
+            if (chunks[i].Id != "strh" || chunks[i].DataSize < 4) continue;
+            data.Read(chunks[i].DataStart, type);
+            if (!type.SequenceEqual("vids"u8)) continue;
+
+            var strf = chunks[i + 1];
+            long available = Math.Min(strf.DataSize, data.Length - strf.DataStart) - 40;
+            if (strf.Id != "strf" || available <= 0) return null;
+            var extra = new byte[(int)Math.Min(available, VopSearchWindow)];
+            data.Read(strf.DataStart + 40, extra);
+            return Mpeg4Headers.ParseVol(extra);
+        }
+        return null;
     }
 
     /// <summary>Taille des lectures qui cherchent l'en-tête VOP : il est au tout début d'une
