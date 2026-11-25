@@ -291,9 +291,9 @@ public sealed class ApiTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Created, (await client.SendAsync(request)).StatusCode);
         string root = app.Services.GetRequiredService<MoshSessionStore>().Root;
 
-        app.StopAsync().GetAwaiter().GetResult();
+        await app.StopAsync();
         Assert.True(Directory.Exists(root));
-        app.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        await app.DisposeAsync();
         Assert.False(Directory.Exists(root));
     }
 
