@@ -211,6 +211,57 @@ public sealed class PreviewTests : IAsyncLifetime
         Assert.False(Directory.Exists(session.Directory));
     }
 
+    /// <summary>
+    /// La vidéo se ferme pendant que ffmpeg tourne, pas avant son lancement :
+    /// ffmpeg est tué, l'extraction attend qu'il soit sorti avant de quitter
+    /// la vidéo, la demande répond 404, et le dossier part ensuite.
+    /// </summary>
+    [Theory]
+    [InlineData("original")]
+    [InlineData("moshé")]
+    public async Task ClosingWhileFfmpegRuns_Answers404_AndTheFolderLeavesAfterIt(string kind)
+    {
+        var (state, session) = await ImportAsync();
+        var runner = _app.Services.GetRequiredService<Ffmpeg>().Runner;
+        var started = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        // ffmpeg vient de démarrer : la vidéo se ferme à cet instant
+        runner.Started = pid =>
+        {
+            if (started.TrySetResult(pid)) _ = session.CloseAsync();
+        };
+        try
+        {
+            string url = kind == "original"
+                ? $"/api/videos/{state.Id}/frames/33/original.jpg"
+                : $"/api/videos/{state.Id}/frames/33/moshed.jpg?h={state.Hash}";
+            var response = await _client.GetAsync(url).WaitAsync(Patience);
+            int pid = await started.Task.WaitAsync(Patience);
+
+            Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+            Assert.Contains("réimporte", await DetailAsync(response));
+            Assert.True(Store.Remove(state.Id));
+            Assert.False(IsRunning(pid), $"ffmpeg ({pid}) tourne encore");
+            Assert.False(Directory.Exists(session.Directory));
+        }
+        finally
+        {
+            runner.Started = null;
+        }
+    }
+
+    private static bool IsRunning(int pid)
+    {
+        try
+        {
+            using var process = System.Diagnostics.Process.GetProcessById(pid);
+            return !process.HasExited;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+    }
+
     [Fact]
     public async Task AClosedVideo_AnswersEveryPreview404()
     {
