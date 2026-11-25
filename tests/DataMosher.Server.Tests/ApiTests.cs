@@ -268,6 +268,35 @@ public sealed class ApiTests : IAsyncLifetime
         }
     }
 
+    /// <summary>
+    /// La séquence de l'app native (DataMosher.Desktop) : démarrer l'hôte,
+    /// importer, puis l'arrêter quand la fenêtre se ferme. Arrêté seulement,
+    /// l'hôte laisse le dossier de travail ; disposé ensuite, il dispose le
+    /// store, qui le supprime.
+    /// </summary>
+    [Fact]
+    public async Task StoppingThenDisposingTheHost_RemovesTheWorkingFolder()
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.AddDataMosher();
+        var app = builder.Build();
+        app.MapDataMosherApi();
+        await app.StartAsync();
+        var client = app.GetTestClient();
+        var content = new ByteArrayContent(Mp4.Value);
+        content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+        var request = new HttpRequestMessage(HttpMethod.Post, "/api/videos") { Content = content };
+        request.Headers.Add("X-File-Name", "essai.mp4");
+        Assert.Equal(HttpStatusCode.Created, (await client.SendAsync(request)).StatusCode);
+        string root = app.Services.GetRequiredService<MoshSessionStore>().Root;
+
+        app.StopAsync().GetAwaiter().GetResult();
+        Assert.True(Directory.Exists(root));
+        app.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        Assert.False(Directory.Exists(root));
+    }
+
     // ---------- aperçus, lecture, export ----------
 
     [Fact]
