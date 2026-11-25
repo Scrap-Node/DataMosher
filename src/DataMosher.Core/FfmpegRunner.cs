@@ -76,7 +76,7 @@ public sealed class FfmpegRunner
     }
 
     public Task<FfmpegResult> RunFfmpegAsync(IEnumerable<string> args, CancellationToken ct = default) =>
-        RunAsync(_ffmpegPath, args, null, ct);
+        RunAsync(_ffmpegPath, args, null, Started, ct);
 
     /// <summary>
     /// ffmpeg, en lisant sa sortie standard ligne à ligne pendant qu'il
@@ -84,13 +84,13 @@ public sealed class FfmpegRunner
     /// sortie standard n'est alors pas gardée dans le résultat.
     /// </summary>
     public Task<FfmpegResult> RunFfmpegAsync(IEnumerable<string> args, Action<string> onOutputLine, CancellationToken ct = default) =>
-        RunAsync(_ffmpegPath, args, onOutputLine, ct);
+        RunAsync(_ffmpegPath, args, onOutputLine, Started, ct);
 
     public Task<FfmpegResult> RunFfprobeAsync(IEnumerable<string> args, CancellationToken ct = default) =>
-        RunAsync(_ffprobePath, args, null, ct);
+        RunAsync(_ffprobePath, args, null, Started, ct);
 
     private static async Task<FfmpegResult> RunAsync(
-        string exePath, IEnumerable<string> args, Action<string>? onOutputLine, CancellationToken ct)
+        string exePath, IEnumerable<string> args, Action<string>? onOutputLine, Action<int>? started, CancellationToken ct)
     {
         var psi = new ProcessStartInfo(exePath)
         {
@@ -102,6 +102,7 @@ public sealed class FfmpegRunner
 
         using var process = Process.Start(psi)
             ?? throw new InvalidOperationException($"\"{exePath}\" n'a pas démarré.");
+        started?.Invoke(process.Id);
 
         // Les deux flux sont lus en parallèle AVANT d'attendre la fin du
         // process : les lire l'un après l'autre risquerait un blocage si
@@ -119,6 +120,11 @@ public sealed class FfmpegRunner
             // Cesser de l'attendre ne l'arrête pas : sans ça, un export
             // annulé continuerait d'encoder en arrière-plan.
             Kill(process);
+            // Puis attendre qu'il soit parti : jusque-là, il tient ses fichiers
+            // ouverts, et sous Windows l'appelant ne pourrait pas supprimer le
+            // dossier qu'il quitte. Borné : un processus qui ne meurt pas ne
+            // retient pas l'annulation.
+            await WaitForExitAfterKillAsync(process).ConfigureAwait(false);
             throw;
         }
         string stdout = await stdoutTask.ConfigureAwait(false);
@@ -132,6 +138,30 @@ public sealed class FfmpegRunner
         while (await reader.ReadLineAsync(ct).ConfigureAwait(false) is { } line) onLine(line);
         return "";
     }
+
+    /// <summary>Après <see cref="Kill"/> : sa sortie, 5 s au plus.</summary>
+    private static async Task WaitForExitAfterKillAsync(Process process)
+    {
+        using var limit = new CancellationTokenSource(KillWait);
+        try
+        {
+            await process.WaitForExitAsync(limit.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // toujours là au bout du délai : on rend la main quand même
+        }
+    }
+
+    /// <summary>Le temps laissé à un processus tué pour sortir.</summary>
+    private static readonly TimeSpan KillWait = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// Pour les tests : appelée avec le numéro de chaque processus lancé, dès
+    /// son lancement. De quoi annuler pendant qu'il tourne, et vérifier qu'il
+    /// est parti quand l'annulation rend la main.
+    /// </summary>
+    internal Action<int>? Started { get; set; }
 
     private static void Kill(Process process)
     {

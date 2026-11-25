@@ -65,10 +65,26 @@ internal sealed class SharedTasks
             lock (_lock)
             {
                 abandon = --entry.Waiters == 0 && !entry.Task.IsCompleted;
+                // Sous le même verrou que la décision : la tâche quitte la liste
+                // avant d'être annulée. Une demande de la même clé qui arrive
+                // entre les deux lance la sienne, au lieu de rejoindre celle-ci
+                // et d'être annulée avec elle.
+                if (abandon && _running.TryGetValue(key, out var current) && current == entry) _running.Remove(key);
             }
-            if (abandon) Cancel(entry);
+            if (abandon)
+            {
+                Abandoning?.Invoke(key);
+                Cancel(entry);
+            }
         }
     }
+
+    /// <summary>
+    /// Pour les tests : appelée quand une tâche que plus personne n'attend
+    /// va être annulée, entre le moment où elle quitte la liste et son
+    /// annulation. De quoi faire arriver une demande de la même clé à cet instant.
+    /// </summary>
+    internal Action<string>? Abandoning { get; set; }
 
     private void Forget(string key, Entry entry)
     {
