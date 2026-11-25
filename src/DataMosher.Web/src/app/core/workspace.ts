@@ -211,30 +211,25 @@ export class Workspace {
 
   /** Ce dont l'estimation dépend : rien d'autre ne la redemande. */
   private readonly estimateQuery = computed(
-    () => {
-      const id = this.state()?.id;
-      if (!id) return null;
+    (): EstimateQuery | null => {
+      const s = this.state();
+      if (!s) return null;
       const scope = this.scope();
       return {
-        id,
+        id: s.id,
         scope,
         frame: scope === 'CurrentFrame' ? this.currentFrame() : 0,
         operator: this.operator(),
         blockSize: this.blockSize(),
+        // après un échec, la prochaine action ou le prochain pas la redemandent
+        retry: this.estimateFailed() ? `${s.hash}|${this.currentFrame()}` : '',
       };
     },
-    {
-      equal: (a, b) =>
-        a === b ||
-        (!!a &&
-          !!b &&
-          a.id === b.id &&
-          a.scope === b.scope &&
-          a.frame === b.frame &&
-          a.operator === b.operator &&
-          a.blockSize === b.blockSize),
-    },
+    { equal: sameEstimateQuery },
   );
+
+  /** La dernière estimation a échoué : elle ne reste pas figée. */
+  private readonly estimateFailed = signal(false);
 
   readonly destructionReadout = computed(() => {
     const e = this.estimate();
@@ -265,20 +260,7 @@ export class Workspace {
       const query = this.estimateQuery();
       clearTimeout(timer);
       if (!query) return;
-      timer = setTimeout(
-        () =>
-          untracked(
-            () =>
-              void this.refreshEstimate(
-                query.id,
-                query.scope,
-                query.frame,
-                query.operator,
-                query.blockSize,
-              ),
-          ),
-        120,
-      );
+      timer = setTimeout(() => untracked(() => void this.refreshEstimate(query)), 120);
     });
   }
 
@@ -635,23 +617,57 @@ export class Workspace {
     this.passToast = null;
   }
 
-  private async refreshEstimate(
-    id: string,
-    scope: Scope,
-    frame: number,
-    op: Operator,
-    blockSize: number,
-  ) {
+  /**
+   * Une réponse qui arrive après que la question a changé (une autre portée,
+   * une autre vidéo) ne s'affiche pas : une réponse lente ne remplace pas une
+   * plus récente.
+   */
+  private async refreshEstimate(query: EstimateQuery) {
     try {
-      const estimate = await this.api.estimate(id, scope, frame, op, blockSize);
-      if (this.state()?.id === id) this.estimate.set(estimate);
+      const estimate = await this.api.estimate(
+        query.id,
+        query.scope,
+        query.frame,
+        query.operator,
+        query.blockSize,
+      );
+      if (!sameEstimateQuery(this.estimateQuery(), query)) return;
+      this.estimate.set(estimate);
+      this.estimateFailed.set(false);
     } catch {
+      if (!sameEstimateQuery(this.estimateQuery(), query)) return;
       this.estimate.set(null);
+      this.estimateFailed.set(true);
     }
   }
 }
 
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** Ce dont dépend l'estimation d'une passe. */
+interface EstimateQuery {
+  id: string;
+  scope: Scope;
+  frame: number;
+  operator: Operator;
+  blockSize: number;
+  /** Vide, sauf après un échec : l'état et la frame courante, pour la redemander quand ils changent. */
+  retry: string;
+}
+
+function sameEstimateQuery(a: EstimateQuery | null, b: EstimateQuery | null): boolean {
+  return (
+    a === b ||
+    (!!a &&
+      !!b &&
+      a.id === b.id &&
+      a.scope === b.scope &&
+      a.frame === b.frame &&
+      a.operator === b.operator &&
+      a.blockSize === b.blockSize &&
+      a.retry === b.retry)
+  );
+}
 
 /** Fait télécharger une adresse au navigateur, sous le nom que donne le serveur. */
 function download(url: string): void {

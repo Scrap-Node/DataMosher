@@ -161,6 +161,65 @@ describe("Workspace, estimation d'une passe", () => {
   });
 });
 
+describe("Workspace, réponses de l'estimation", () => {
+  let ws: Workspace;
+  let api: { estimate: ReturnType<typeof vi.fn> };
+  const answer = (regions: number) => ({ regions, bytes: 1, blocks: 1, effectiveBlockSize: 64 });
+
+  const settle = async () => {
+    TestBed.tick();
+    await vi.advanceTimersByTimeAsync(200);
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    api = { estimate: vi.fn() };
+    TestBed.configureTestingModule({ providers: [{ provide: DataMosherApi, useValue: api }] });
+    ws = TestBed.inject(Workspace);
+  });
+
+  afterEach(() => vi.useRealTimers());
+
+  it('ignore une réponse arrivée après que la question a changé', async () => {
+    let slow!: (value: unknown) => void;
+    api.estimate
+      .mockReturnValueOnce(new Promise((resolve) => (slow = resolve)))
+      .mockResolvedValueOnce(answer(2));
+    ws.state.set(state(0));
+    await settle();
+    ws.scope.set('KeyframesOnly');
+    await settle();
+    expect(ws.estimate()?.regions).toBe(2);
+
+    // la réponse à la première question arrive en dernier : elle ne compte plus
+    slow(answer(1));
+    await settle();
+    expect(ws.estimate()?.regions).toBe(2);
+  });
+
+  it('ne fige pas un échec : la redemande tout de suite, puis à la prochaine action', async () => {
+    api.estimate
+      .mockRejectedValueOnce(new Error('Le serveur ne répond pas.'))
+      .mockRejectedValueOnce(new Error('Le serveur ne répond pas.'))
+      .mockResolvedValueOnce(answer(3));
+    ws.state.set(state(0));
+    await settle();
+    await settle();
+    expect(api.estimate).toHaveBeenCalledTimes(2);
+    expect(ws.estimate()).toBeNull();
+
+    // rien ne change : pas de nouvelle demande en boucle
+    await settle();
+    expect(api.estimate).toHaveBeenCalledTimes(2);
+
+    // une passe appliquée entre-temps : l'estimation repart, et revient
+    ws.state.set(state(1));
+    await settle();
+    expect(api.estimate).toHaveBeenCalledTimes(3);
+    expect(ws.estimate()?.regions).toBe(3);
+  });
+});
+
 describe('Workspace, copier-coller', () => {
   let ws: Workspace;
   let toast: ScrapToast;
