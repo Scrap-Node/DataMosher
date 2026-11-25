@@ -147,7 +147,7 @@
       </span>
       <span scrapStatusItem>{{ ws.playbackReadout() }}</span>
       <span scrapStatusItem>{{ state.script.count }} édition(s) de montage</span>
-      <span scrapStatusItem>{{ state.journal.count }} passe(s) de destruction</span>
+      <span scrapStatusItem>{{ ws.appliedPasses() }} passe(s) de destruction</span>
     }
   </scrap-statusbar>
 </scrap-shell>

@@ -182,13 +182,13 @@ public sealed class MoshSession : IDisposable
 
     // ---------- destruction d'octets ----------
 
+    /// <summary>Le fichier importé dépassait la taille maximale et a été coupé ; jamais pour un AVI, refusé plutôt.</summary>
+    public bool Truncated => false;
+
     /// <summary>
     /// Taille de bloc réellement appliquée : le moteur la relève au minimum utile
     /// de l'opérateur, en deçà duquel il ne changerait aucun octet.
     /// </summary>
-    /// <summary>Le fichier importé dépassait la taille maximale et a été coupé ; jamais pour un AVI, refusé plutôt.</summary>
-    public bool Truncated => false;
-
     public static int EffectiveBlockSize(DestructionOperator op, int blockSize) =>
         Math.Max(DestructionEngine.MinBlockSize(op), Math.Clamp(blockSize, 1, 512));
 

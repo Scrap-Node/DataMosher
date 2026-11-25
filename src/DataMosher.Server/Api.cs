@@ -187,7 +187,7 @@ internal static class DataMosherApi
             insertions,
             s.CombinedHash(),
             new HistoryDto(s.Script.Applied.Count, s.Script.CanUndo, s.Script.CanRedo),
-            new HistoryDto(s.Journal.History.Count, s.Journal.CanUndo, s.Journal.CanRedo));
+            new HistoryDto(s.Journal.History.Count, s.Journal.CanUndo, s.Journal.CanRedo, s.Journal.MergedPasses));
     }
 
     // ---------- aperçus ----------

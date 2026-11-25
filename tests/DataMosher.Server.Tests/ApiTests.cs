@@ -213,6 +213,47 @@ public sealed class ApiTests : IAsyncLifetime
         Assert.False(reset.State.Journal.CanRedo);
     }
 
+    /// <summary>
+    /// Au-delà de 20 passes, les plus anciennes fusionnent dans la base du
+    /// journal : elles ne s'annulent plus une à une, mais restent appliquées.
+    /// L'état le dit (<c>Merged</c>), pour que le front garde « Tout annuler »
+    /// et la pastille « modifié », et numérote les passes jusqu'au bout.
+    /// </summary>
+    [Fact]
+    public async Task Destruction_BeyondTwentyPasses_SaysWhatStaysMerged_UntilTheReset()
+    {
+        var state = await ImportAsync(gop: 10);
+        string video = $"/api/videos/{state.Id}";
+
+        MoshStateDto last = state;
+        for (int frame = 1; frame <= 22; frame++)
+        {
+            var request = new DestructionRequest(
+                FrameScope.CurrentFrame, frame, DataGlitchCore.Core.DestructionOperator.Xor, 1.0, 16, 0xFF, 0xFF, 1, 8, frame);
+            var response = await _client.PostAsJsonAsync($"{video}/destruction", request, Json);
+            var result = (await response.Content.ReadFromJsonAsync<ActionResult>(Json))!;
+            Assert.True(result.Changed, $"passe sur la frame {frame}");
+            last = result.State;
+        }
+        Assert.Equal(new HistoryDto(20, true, false, 2), last.Journal);
+        Assert.Equal(0, last.Script.Merged);
+
+        for (int i = 0; i < 20; i++) last = (await PostAsync<ActionResult>($"{video}/destruction/undo")).State;
+        // plus rien d'annulable, mais les deux passes fusionnées restent appliquées
+        Assert.Equal(new HistoryDto(0, false, true, 2), last.Journal);
+        Assert.Equal([1, 2], Bent(last));
+        Assert.NotEqual(state.Hash, last.Hash);
+
+        var reset = await PostAsync<ActionResult>($"{video}/destruction/reset");
+        Assert.True(reset.Changed);
+        Assert.Equal(new HistoryDto(0, false, false, 0), reset.State.Journal);
+        Assert.Empty(Bent(reset.State));
+        Assert.Equal(state.Hash, reset.State.Hash);
+    }
+
+    private static int[] Bent(MoshStateDto state) =>
+        state.Frames.Select((flags, i) => (flags, i)).Where(x => (x.flags & 8) != 0).Select(x => x.i).ToArray();
+
     // ---------- aperçus, lecture, export ----------
 
     [Fact]
