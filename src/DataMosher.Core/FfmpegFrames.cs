@@ -90,6 +90,7 @@ public static class FfmpegFrames
         string scaleFilter = $"scale='min({scaleWidth.ToString(CultureInfo.InvariantCulture)},iw)':-2";
         string startNumber = "0";
         string videoFilter = scaleFilter;
+        string[] limit = [];
 
         if (rangeStart is { } start && rangeEndExclusive is { } endExclusive)
         {
@@ -100,6 +101,10 @@ public static class FfmpegFrames
             // compte les frames décodées, depuis l'I-frame de départ.
             videoFilter = $"select='between(n\\,{(start - offset).ToString(CultureInfo.InvariantCulture)}\\,{(endExclusive - 1 - offset).ToString(CultureInfo.InvariantCulture)})',{scaleFilter}";
             startNumber = start.ToString(CultureInfo.InvariantCulture);
+            // between est inclusif : la fenêtre fait endExclusive - start frames.
+            // ffmpeg s'arrête à la dernière, au lieu de décoder jusqu'à la fin
+            // du fichier pour n'en rien garder.
+            limit = ["-frames:v", (endExclusive - start).ToString(CultureInfo.InvariantCulture)];
         }
 
         var args = new List<string> { "-y", "-hide_banner", "-loglevel", "error" };
@@ -114,6 +119,7 @@ public static class FfmpegFrames
             // ci-dessus exige. Le mode par défaut de ffmpeg (cfr) peut dupliquer
             // ou sauter des images pour respecter un débit cible : faux ici.
             "-fps_mode", "passthrough",
+            .. limit,
             "-q:v", quality.ToString(CultureInfo.InvariantCulture),
             "-start_number", startNumber,
             "-f", "image2",

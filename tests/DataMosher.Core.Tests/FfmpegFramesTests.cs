@@ -66,6 +66,48 @@ public class FfmpegFramesTests
         }
     }
 
+    /// <summary>
+    /// Une fenêtre décodée depuis le début (le clip moshé d'une longue
+    /// vidéo) s'arrête à sa dernière frame : mêmes fichiers, mêmes octets
+    /// qu'une extraction complète, première et dernière frame de la fenêtre
+    /// comprises, et jusqu'à la fin du fichier.
+    /// </summary>
+    [Fact]
+    public async Task ExtractAll_With_A_Range_Gives_The_Files_Of_A_Full_Extraction()
+    {
+        var bytes = AviFixtures.Generate(frameCount: 20, gopSize: 5);
+        string sourcePath = Path.Combine(Path.GetTempPath(), $"datamosher-src-{Guid.NewGuid():N}.avi");
+        string full = TempDir();
+        try
+        {
+            await File.WriteAllBytesAsync(sourcePath, bytes);
+            Assert.Equal(20, await FfmpegFrames.ExtractAllAsync(Runner, sourcePath, full));
+            foreach (var (first, end) in new[] { (0, 1), (4, 11), (12, 20), (19, 20) })
+            {
+                string window = TempDir();
+                try
+                {
+                    Assert.Equal(end - first, await FfmpegFrames.ExtractAllAsync(Runner, sourcePath, window, rangeStart: first, rangeEndExclusive: end));
+                    for (int i = first; i < end; i++)
+                    {
+                        Assert.True(File.ReadAllBytes(Path.Combine(full, $"{i}.jpg")).AsSpan()
+                                .SequenceEqual(File.ReadAllBytes(Path.Combine(window, $"{i}.jpg"))),
+                            $"fenêtre [{first}, {end}) : frame {i} différente");
+                    }
+                }
+                finally
+                {
+                    Directory.Delete(window, recursive: true);
+                }
+            }
+        }
+        finally
+        {
+            File.Delete(sourcePath);
+            Directory.Delete(full, recursive: true);
+        }
+    }
+
     /// <summary>Loin dans une vidéo à 29,97 im/s : la fenêtre d'une lecture, sans décoder ce qui précède.</summary>
     [Fact]
     public async Task ExtractRangeFromKeyframe_Finds_A_Far_Window_At_29_97_Frames_Per_Second()
