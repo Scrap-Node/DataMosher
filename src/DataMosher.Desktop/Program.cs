@@ -84,9 +84,14 @@ internal static class Program
             window.SetIconFile(icon);
 
         // Bloque jusqu'à la fermeture de la fenêtre par l'utilisateur, puis on
-        // arrête proprement Kestrel avant de quitter le process.
+        // arrête proprement Kestrel avant de quitter le process. Puis on
+        // dispose l'hôte : c'est ce qui dispose ses services, dont le store
+        // des vidéos, qui lâche les buffers et supprime le dossier de travail
+        // (sources, mosh.avi, clips). Arrêté sans être disposé, l'hôte le
+        // laissait derrière lui à chaque lancement.
         window.WaitForClose();
 
         app.StopAsync().GetAwaiter().GetResult();
+        app.DisposeAsync().AsTask().GetAwaiter().GetResult();
     }
 }

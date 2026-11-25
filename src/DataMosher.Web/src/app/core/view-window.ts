@@ -19,9 +19,18 @@ export class ViewWindow {
    */
   readonly span: number;
 
+  /**
+   * La fenêtre `[start, end]`, ramenée dans le fichier. Comme le cœur depuis
+   * sa 0.7.1 : une borne qui n'est pas un nombre vaut l'infini de son côté, et
+   * donne la fenêtre entière, au lieu d'une fenêtre faite de NaN.
+   */
   constructor(start: number, end: number) {
+    if (Number.isNaN(start)) start = -Infinity;
+    if (Number.isNaN(end)) end = Infinity;
     if (end < start) [start, end] = [end, start];
-    this.span = clamp(end - start, DEFAULT_MIN_SPAN, 1);
+    const span = end - start;
+    // deux bornes infinies du même côté : ∞ - ∞ n'est pas un nombre
+    this.span = Number.isNaN(span) ? 1 : clamp(span, DEFAULT_MIN_SPAN, 1);
     this.start = clamp(start, 0, 1 - this.span);
   }
 
@@ -50,8 +59,9 @@ export class ViewWindow {
 
   /** Zoome autour d'un point, qui reste sous le pointeur. `factor` > 1 rapproche. */
   zoomAt(anchor: number, factor: number, minSpan = DEFAULT_MIN_SPAN): ViewWindow {
-    if (factor <= 0 || Number.isNaN(factor)) return this;
-    minSpan = clamp(minSpan, DEFAULT_MIN_SPAN, 1);
+    // pas de facteur ou pas d'ancre : rien ne bouge
+    if (factor <= 0 || Number.isNaN(factor) || Number.isNaN(anchor)) return this;
+    minSpan = Number.isNaN(minSpan) ? DEFAULT_MIN_SPAN : clamp(minSpan, DEFAULT_MIN_SPAN, 1);
     const span = clamp(this.span / factor, minSpan, 1);
     // part de la fenêtre à gauche de l'ancre, conservée après le zoom
     const left = clamp((anchor - this.start) / this.span, 0, 1);
@@ -61,12 +71,14 @@ export class ViewWindow {
 
   /** Fait glisser la fenêtre, sans changer son échelle. */
   panBy(delta: number): ViewWindow {
+    if (Number.isNaN(delta)) return this;
     const start = clamp(this.start + delta, 0, 1 - this.span);
     return new ViewWindow(start, start + this.span);
   }
 
   /** Recentre la fenêtre sur un point, sans changer son échelle. */
   centeredOn(fraction: number): ViewWindow {
+    if (Number.isNaN(fraction)) return this;
     const start = clamp(fraction - this.span / 2, 0, 1 - this.span);
     return new ViewWindow(start, start + this.span);
   }

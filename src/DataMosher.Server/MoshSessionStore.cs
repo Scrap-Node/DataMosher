@@ -132,17 +132,25 @@ public sealed class MoshSessionStore : IDisposable
         }
     }
 
-    /// <summary>À l'arrêt de l'application, ce qui tourne s'arrête, et tout le dossier de travail part.</summary>
+    /// <summary>
+    /// À l'arrêt de l'application, ce qui tourne s'arrête, et tout le dossier
+    /// de travail part. Comme <see cref="Remove"/> : chaque vidéo ferme d'abord
+    /// ses opérations, puis lâche son buffer, qui attend ses fusions et ses
+    /// suppressions en tâche de fond. Rien ne s'écrit ni ne s'efface plus dans
+    /// le dossier pendant qu'on le supprime.
+    /// </summary>
     public void Dispose()
     {
+        var sessions = _sessions.Values.ToList();
         var closing = new List<Task>();
-        foreach (var session in _sessions.Values)
+        foreach (var session in sessions)
         {
             session.DiscardExport();
             closing.Add(session.CloseAsync());
         }
         _sessions.Clear();
         Task.WaitAll(closing.ToArray(), TimeSpan.FromSeconds(5));
+        foreach (var session in sessions) session.Dispose();
         TryDelete(Root);
     }
 }
