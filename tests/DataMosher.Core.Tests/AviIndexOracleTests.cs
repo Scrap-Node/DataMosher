@@ -98,7 +98,10 @@ public sealed class AviIndexOracleTests
         if (wantError is null)
         {
             Assert.Null(gotError);
-            if (want is IEnumerable<VideoFrame> frames) Assert.Equal(frames, (IEnumerable<VideoFrame>)got!);
+            // la garde mesurée sur l'en-tête VOP est venue après la référence, qui
+            // garde les 8 octets d'alors : elle a ses propres tests (VopHeaderGuardTests)
+            if (want is IEnumerable<VideoFrame> frames)
+                Assert.Equal(frames, ((IEnumerable<VideoFrame>)got!).Select(f => f with { HeaderGuard = VideoFrame.VopHeaderGuard }));
             else Assert.Equal(want, got);
             return;
         }
