@@ -98,6 +98,75 @@ public sealed class ApiTests : IAsyncLifetime
         Assert.Equal(40, reset.State.OutputFrames);
     }
 
+    /// <summary>
+    /// La clé de l'état suit ce que le montage produit, pas l'historique qui y
+    /// mène : défaire une édition à la main retrouve la clé, donc le rendu et
+    /// les aperçus déjà faits.
+    /// </summary>
+    [Fact]
+    public async Task UndoingAnEditByHand_FindsTheSameStateKey()
+    {
+        var state = await ImportAsync(gop: 10);
+        string video = $"/api/videos/{state.Id}";
+        var before = await _client.GetByteArrayAsync($"{video}/frames/12/moshed.jpg?h={state.Hash}");
+
+        var deleted = await PostAsync<ActionResult>($"{video}/frames/10/delete");
+        Assert.NotEqual(state.Hash, deleted.State.Hash);
+        var restored = await PostAsync<ActionResult>($"{video}/frames/10/delete");
+        Assert.Equal(0, restored.State.Frames[10] & 2);
+        Assert.Equal(2, restored.State.Script.Count);
+        Assert.Equal(state.Hash, restored.State.Hash);
+        Assert.Equal(before, await _client.GetByteArrayAsync($"{video}/frames/12/moshed.jpg?h={restored.State.Hash}"));
+
+        await PostAsync<ActionResult>($"{video}/frames/5/duplicate?times=4");
+        Assert.Equal(state.Hash, (await PostAsync<ActionResult>($"{video}/frames/5/clear")).State.Hash);
+        await PostAsync<ActionResult>($"{video}/frames/20/paste?first=12&count=3");
+        Assert.Equal(state.Hash, (await PostAsync<ActionResult>($"{video}/frames/20/clear-pastes")).State.Hash);
+
+        // le même montage, atteint autrement, a la même clé ; un autre montage, une autre
+        Assert.Equal(deleted.State.Hash, (await PostAsync<ActionResult>($"{video}/frames/10/delete")).State.Hash);
+        Assert.NotEqual(deleted.State.Hash, (await PostAsync<ActionResult>($"{video}/frames/20/delete")).State.Hash);
+    }
+
+    /// <summary>
+    /// Deux montages qui produisent des sorties différentes ont des clés
+    /// différentes, même quand ils ne diffèrent que par le nombre de copies,
+    /// par les I-frames laissées de côté au collage, ou par l'ordre de deux
+    /// collages au même endroit : une clé qui en oublierait un servirait le
+    /// rendu d'un autre montage.
+    /// </summary>
+    [Fact]
+    public async Task TheStateKey_TellsApartMontagesThatPlayDifferently()
+    {
+        var state = await ImportAsync(gop: 10);
+        string video = $"/api/videos/{state.Id}";
+
+        async Task<(string Hash, int[] Mapped)> MontageAsync(params string[] edits)
+        {
+            await PostAsync<ActionResult>($"{video}/script/reset");
+            MoshStateDto last = state;
+            foreach (string edit in edits) last = (await PostAsync<ActionResult>($"{video}/{edit}")).State;
+            var clip = await PostAsync<PlaybackDto>($"{video}/playback?frame=0");
+            return (last.Hash, clip.Mapped);
+        }
+
+        var pairs = new (string What, string[] A, string[] B)[]
+        {
+            ("le nombre de copies", ["frames/5/duplicate?times=4"], ["frames/5/duplicate?times=5"]),
+            ("le nombre de collages", ["frames/20/paste?first=12&count=3&times=1"], ["frames/20/paste?first=12&count=3&times=2"]),
+            ("les I-frames laissées de côté", ["frames/20/paste?first=8&count=5"], ["frames/20/paste?first=8&count=5&pFramesOnly=true"]),
+            ("l'ordre de deux collages", ["frames/20/paste?first=12&count=2", "frames/20/paste?first=30&count=2"],
+                ["frames/20/paste?first=30&count=2", "frames/20/paste?first=12&count=2"]),
+        };
+        foreach (var (what, a, b) in pairs)
+        {
+            var first = await MontageAsync(a);
+            var second = await MontageAsync(b);
+            Assert.NotEqual(first.Mapped, second.Mapped); // deux sorties différentes…
+            Assert.True(first.Hash != second.Hash, $"{what} : même clé pour deux sorties différentes"); // …deux clés
+        }
+    }
+
     [Fact]
     public async Task OnlyIFramesCanBeDeleted_AndOnlyPFramesDuplicated()
     {
