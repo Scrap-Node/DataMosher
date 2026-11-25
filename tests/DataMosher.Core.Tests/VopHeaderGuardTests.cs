@@ -99,12 +99,12 @@ public sealed class VopHeaderGuardTests
         var headers = new List<VopHeader?>();
         AviIndex.Parse(FileBuffer.FromBytes("x.avi", bytes).Current, headers);
 
-        var expected = AviFixtures.DecoderVopHeaders(bytes);
+        var expected = AviFixtures.DecoderVopHeaders(bytes, frameCount: 70);
         var actual = headers.Select(h => h is null
             ? ('?', 0, 0, 0)
             : (h.Type.ToString()[0], h.Quant, h.Type == FrameType.I ? 1 : h.FCode, h.TimeIncrement)).ToList();
 
-        Assert.Equal(70, expected.Count);
+        Assert.Equal(70, actual.Count);
         Assert.Equal(expected, actual);
     }
 

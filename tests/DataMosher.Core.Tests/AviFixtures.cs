@@ -135,27 +135,34 @@ internal static class AviFixtures
     }
 
     /// <summary>
-    /// Ce que le décodeur mpeg4 de ffmpeg lit dans l'en-tête de chaque VOP
-    /// (<c>-debug pict</c>), dans l'ordre du flux : type, vop_quant,
-    /// vop_fcode_forward et vop_time_increment. ffmpeg décode aussi la
-    /// première frame pour sonder le fichier, avec un autre décodeur : seules
-    /// comptent les lignes du décodeur qui en écrit le plus.
+    /// Ce que le décodeur mpeg4 de ffmpeg lit dans l'en-tête des
+    /// <paramref name="frameCount"/> VOP du flux (<c>-debug pict</c>), dans
+    /// l'ordre : type, vop_quant, vop_fcode_forward et vop_time_increment.
+    /// ffmpeg décode d'abord le début du fichier pour le sonder : seules
+    /// comptent les <paramref name="frameCount"/> dernières lignes. Elles sont
+    /// cherchées sans leur préfixe « [mpeg4 @ …] », qu'av_log omet quand la
+    /// ligne d'avant ne finit pas par un saut de ligne, comme celle de la
+    /// progression (retirée par <c>-nostats</c>) sur une machine lente.
     /// </summary>
-    public static IReadOnlyList<(char Type, int Quant, int FCode, int TimeIncrement)> DecoderVopHeaders(byte[] aviBytes)
+    public static IReadOnlyList<(char Type, int Quant, int FCode, int TimeIncrement)> DecoderVopHeaders(byte[] aviBytes, int frameCount)
     {
         string path = TempPath("avi");
         File.WriteAllBytes(path, aviBytes);
         try
         {
             var result = Runner.RunFfmpegAsync(
-                ["-hide_banner", "-loglevel", "debug", "-threads", "1", "-debug", "pict", "-i", path, "-f", "null", "-"])
+                ["-hide_banner", "-nostats", "-loglevel", "debug", "-threads", "1", "-debug", "pict", "-i", path, "-f", "null", "-"])
                 .GetAwaiter().GetResult();
-            var lines = Regex.Matches(result.StandardError, @"\[mpeg4 @ (\w+)\] qp:(\d+) fc:(\d+),\d+ ([IPBS]) .*? tincr:(-?\d+)");
-            string decoder = lines.GroupBy(m => m.Groups[1].Value).MaxBy(g => g.Count())?.Key ?? "";
-            return lines
-                .Where(m => m.Groups[1].Value == decoder)
-                .Select(m => (m.Groups[4].Value[0], Int(m.Groups[2].Value), Int(m.Groups[3].Value), Int(m.Groups[5].Value)))
+            var lines = Regex.Matches(result.StandardError, @"qp:(\d+) fc:(\d+),\d+ ([IPBS]) .*? tincr:(-?\d+)")
+                .Select(m => (m.Groups[3].Value[0], Int(m.Groups[1].Value), Int(m.Groups[2].Value), Int(m.Groups[4].Value)))
                 .ToList();
+            if (lines.Count < frameCount)
+            {
+                string mpeg4 = string.Join('\n', result.StandardError.Split('\n').Where(l => l.Contains("mpeg4") || l.Contains("qp:")));
+                throw new InvalidOperationException(
+                    $"ffmpeg n'a décrit que {lines.Count} en-têtes VOP sur {frameCount} :\n{mpeg4[^Math.Min(mpeg4.Length, 6000)..]}");
+            }
+            return lines.TakeLast(frameCount).ToList();
         }
         finally
         {
