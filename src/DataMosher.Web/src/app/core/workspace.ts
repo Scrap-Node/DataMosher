@@ -46,6 +46,8 @@ export class Workspace {
   private readonly toast = inject(ScrapToast);
   /** Le toast de la dernière passe, le seul dont « Annuler » vise encore la bonne passe. */
   private passToast: number | null = null;
+  /** Le numéro du dernier import lancé : un import plus ancien qui finit après lui ne compte plus. */
+  private importSeq = 0;
 
   // ---------- import ----------
   readonly limits = signal<Limits>({
@@ -297,12 +299,20 @@ export class Workspace {
     this.error.set(null);
     this.importing.set(true);
     this.status.set(`Import de ${file.name}…`);
-    const previous = this.state();
+    const seq = ++this.importSeq;
     try {
       const state = await this.api.import(file, this.gop(), this.maxMb());
+      // un import lancé après celui-ci l'emporte : cette vidéo-ci ne s'affichera jamais
+      if (seq !== this.importSeq) {
+        void this.api.remove(state.id);
+        return;
+      }
+      const previous = this.state();
       if (previous) void this.api.remove(previous.id);
       this.closePassToast();
       this.player.reset();
+      // l'export de l'ancienne vidéo part avec elle
+      this.exportJob.set(null);
       this.state.set(state);
       this.moveTo({ frame: 0, slot: 0 });
       // une plage d'une autre vidéo ne veut rien dire dans celle-ci
@@ -311,11 +321,12 @@ export class Workspace {
       this.swapped.set(false);
       this.status.set('Prêt.');
     } catch (e) {
+      if (seq !== this.importSeq) return;
       // la vidéo déjà chargée, et son montage, restent intacts
       this.error.set(message(e));
       this.status.set('Import impossible.');
     } finally {
-      this.importing.set(false);
+      if (seq === this.importSeq) this.importing.set(false);
     }
   }
 
@@ -499,7 +510,9 @@ export class Workspace {
     this.preparing.set(true);
     try {
       const clip = await this.api.playback(s.id, this.currentFrame());
-      if (this.state()?.hash !== s.hash) return;
+      // deux vidéos fraîchement importées ont la même clé : la vidéo compte aussi
+      const now = this.state();
+      if (now?.id !== s.id || now.hash !== s.hash) return;
       this.player.start(clip, clipIndex(clip, { frame: this.currentFrame(), slot: this.slot() }));
     } catch (e) {
       this.fail(`Lecture impossible : ${message(e)}`);
@@ -531,7 +544,8 @@ export class Workspace {
     let jobId: string | null = null;
     try {
       const { job } = await this.api.startExport(s.id, format, this.saveDialog());
-      if (!job) return;
+      // une autre vidéo a été importée entre-temps : cet export est parti avec la sienne
+      if (!job || this.state()?.id !== s.id) return;
       jobId = job.id;
       this.exportJob.set(job);
       let current = job;
@@ -602,12 +616,15 @@ export class Workspace {
     this.busy.set(true);
     try {
       const result = await call(s.id);
+      // une autre vidéo a été importée pendant l'action : son résultat ne la concerne pas
+      if (this.state()?.id !== s.id) return null;
       if (result.state.hash !== s.hash) this.player.reset();
       this.state.set(result.state);
       this.status.set('Prêt.');
       return result;
     } catch (e) {
-      this.fail(message(e));
+      // l'ancienne vidéo, fermée par l'import, répond qu'elle n'est plus là : rien à dire
+      if (this.state()?.id === s.id) this.fail(message(e));
       return null;
     } finally {
       this.busy.set(false);

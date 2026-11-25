@@ -1,6 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { ScrapToast } from '@scrapnode/scrap-ui';
-import { DataMosherApi, type ActionResult, type ExportJob, type MoshState } from './api';
+import { DataMosherApi, type ActionResult, type Clip, type ExportJob, type MoshState } from './api';
+import { Player } from './player';
 import { Workspace } from './workspace';
 
 /**
@@ -336,5 +337,140 @@ describe('Workspace, export', () => {
     await ws.exportFile('avi');
     expect(messages()).toEqual([]);
     expect(ws.exportJob()).toBeNull();
+  });
+});
+
+describe('Workspace, une autre vidéo importée pendant une requête', () => {
+  let ws: Workspace;
+  let toast: ScrapToast;
+  let api: Record<string, ReturnType<typeof vi.fn>>;
+
+  /** Une promesse que le test résout quand il veut : la réponse d'une requête en vol. */
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (error: unknown) => void;
+    const promise = new Promise<T>((res, rej) => ((resolve = res), (reject = rej)));
+    return { promise, resolve, reject };
+  }
+
+  const video = (id: string, passes = 0): MoshState => ({
+    ...state(passes),
+    id,
+    hash: `${id}-${passes}`,
+  });
+  const file = (name: string) => new File([new Uint8Array(4)], name);
+
+  beforeEach(() => {
+    api = {
+      estimate: vi
+        .fn()
+        .mockResolvedValue({ regions: 1, bytes: 1, blocks: 1, effectiveBlockSize: 64 }),
+      destroy: vi.fn(),
+      import: vi.fn(),
+      remove: vi.fn().mockResolvedValue(undefined),
+      startExport: vi.fn(),
+      exportJob: vi.fn(),
+    };
+    TestBed.configureTestingModule({ providers: [{ provide: DataMosherApi, useValue: api }] });
+    ws = TestBed.inject(Workspace);
+    toast = TestBed.inject(ScrapToast);
+    ws.state.set(video('A'));
+  });
+
+  afterEach(() => toast.clear());
+
+  it("n'applique pas une passe de la vidéo A à la vidéo B importée entre-temps", async () => {
+    const pass = deferred<ActionResult>();
+    api['destroy'].mockReturnValue(pass.promise);
+    api['import'].mockResolvedValue(video('B'));
+
+    const destroying = ws.destroy();
+    await ws.import(file('b.mp4'));
+    expect(ws.state()?.id).toBe('B');
+
+    pass.resolve(result(true, video('A', 1)));
+    await destroying;
+    expect(ws.state()?.id).toBe('B');
+    expect(ws.state()?.journal.count).toBe(0);
+    expect(toast.items()).toEqual([]);
+    expect(api['remove']).toHaveBeenCalledWith('A');
+  });
+
+  it("ne dit pas d'erreur quand la vidéo A, fermée par l'import de B, ne répond plus", async () => {
+    const pass = deferred<ActionResult>();
+    api['destroy'].mockReturnValue(pass.promise);
+    api['import'].mockResolvedValue(video('B'));
+
+    const destroying = ws.destroy();
+    await ws.import(file('b.mp4'));
+    pass.reject(new Error("Cette vidéo n'est plus chargée : réimporte-la."));
+    await destroying;
+    expect(ws.state()?.id).toBe('B');
+    expect(toast.items()).toEqual([]);
+  });
+
+  it('garde le dernier import lancé, même si le précédent finit après lui', async () => {
+    const first = deferred<MoshState>();
+    api['import'].mockReturnValueOnce(first.promise).mockResolvedValueOnce(video('C'));
+
+    const slow = ws.import(file('b.mp4'));
+    await ws.import(file('c.mp4'));
+    expect(ws.state()?.id).toBe('C');
+
+    first.resolve(video('B'));
+    await slow;
+    expect(ws.state()?.id).toBe('C');
+    // la vidéo B, jamais affichée, ne reste pas ouverte sur le serveur
+    expect(api['remove']).toHaveBeenCalledWith('B');
+    expect(ws.importing()).toBe(false);
+  });
+
+  it('ne lit pas le clip de la vidéo A sur la vidéo B, même à la même clé', async () => {
+    const clip = deferred<Clip>();
+    api['playback'] = vi.fn().mockReturnValue(clip.promise);
+    api['import'].mockResolvedValue(video('B'));
+    // deux vidéos fraîchement importées ont la même clé d'état
+    ws.state.set({ ...video('A'), hash: 'neuve' });
+    api['import'].mockResolvedValue({ ...video('B'), hash: 'neuve' });
+
+    const playing = ws.playPause();
+    await ws.import(file('b.mp4'));
+    clip.resolve({
+      origClip: 'o0-3',
+      moshClip: 'neuve',
+      start: 0,
+      end: 4,
+      mapped: [0, 1, 2, 3],
+      positions: [0, 1, 2, 3],
+      slots: [0, 0, 0, 0],
+      fps: 25,
+    });
+    await playing;
+    expect(TestBed.inject(Player).clip()).toBeNull();
+  });
+
+  it("abandonne sans bruit l'export de la vidéo A quand B est importée", async () => {
+    const started = deferred<{ job: ExportJob | null }>();
+    api['startExport'].mockReturnValue(started.promise);
+    api['import'].mockResolvedValue(video('B'));
+
+    const exporting = ws.exportFile('mp4');
+    await ws.import(file('b.mp4'));
+    started.resolve({
+      job: {
+        id: 'j1',
+        format: 'Mp4',
+        state: 'Running',
+        progress: 0,
+        fileName: 'clip-moshed.mp4',
+        path: null,
+        encoder: null,
+        error: null,
+      },
+    });
+    await exporting;
+    expect(ws.exportJob()).toBeNull();
+    expect(api['exportJob']).not.toHaveBeenCalled();
+    expect(toast.items()).toEqual([]);
   });
 });
