@@ -69,6 +69,28 @@ public sealed record VideoFrame(int Number, long Offset, int Length, bool IsKeyf
     public int DestroyableLength => Length - VopOffset - HeaderGuard;
 }
 
+/// <summary>
+/// La base de temps du flux vidéo, telle que son "strh" la déclare : une frame
+/// dure <see cref="Scale"/>/<see cref="Rate"/> seconde, et le flux commence à
+/// <see cref="Start"/> frames. C'est elle que ffmpeg suit pour les timestamps,
+/// pas la cadence arrondie à la microseconde d'"avih" : à 29,97 im/s, celle-ci
+/// dérive d'un quart de frame vers la 25 000e.
+/// </summary>
+public sealed record AviTimeBase(uint Scale, uint Rate, uint Start)
+{
+    /// <summary>
+    /// ffmpeg se positionne sur une frame par son temps : seulement quand le
+    /// flux commence à 0, comme tous ceux que l'import écrit.
+    /// </summary>
+    public bool CanSeek => Start == 0;
+
+    /// <summary>Le temps, en secondes, d'une position du flux comptée en frames depuis son début.</summary>
+    public double SecondsAt(double frames) => (Start + frames) * Scale / Rate;
+}
+
+/// <summary>Cadence d'"avih" et base de temps du flux vidéo (null si son "strh" n'en dit rien d'utilisable).</summary>
+public sealed record AviTiming(double FramesPerSecond, AviTimeBase? TimeBase);
+
 public sealed class AviFormatException : Exception
 {
     public AviFormatException(string message) : base(message) { }
@@ -249,6 +271,51 @@ public static class AviIndex
         uint microSecPerFrame = BinaryPrimitives.ReadUInt32LittleEndian(field);
 
         return microSecPerFrame == 0 ? FallbackFps : 1_000_000.0 / microSecPerFrame;
+    }
+
+    /// <summary>
+    /// La cadence d'<see cref="ReadFrameRate(ByteView)"/> et la base de temps
+    /// exacte du flux vidéo, en un seul parcours du fichier.
+    /// </summary>
+    /// <exception cref="AviFormatException">Pas de chunk "avih".</exception>
+    public static AviTiming ReadTiming(FileBuffer buffer) => ReadTiming(buffer.Current);
+
+    /// <inheritdoc cref="ReadTiming(FileBuffer)"/>
+    public static AviTiming ReadTiming(ByteView data)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+        IReadOnlyList<RiffChunk> chunks;
+        try
+        {
+            chunks = Riff.Walk(data, 0, data.Length);
+        }
+        catch (RiffFormatException ex)
+        {
+            throw new AviFormatException($"Structure RIFF invalide : {ex.Message}", ex);
+        }
+
+        var avih = chunks.FirstOrDefault(c => c.Id == "avih")
+            ?? throw new AviFormatException("Aucun chunk 'avih' trouvé.");
+        Span<byte> field = stackalloc byte[4];
+        data.Read(avih.DataStart, field);
+        uint microSecPerFrame = BinaryPrimitives.ReadUInt32LittleEndian(field);
+        double fps = microSecPerFrame == 0 ? FallbackFps : 1_000_000.0 / microSecPerFrame;
+
+        // strh : fccType (0), …, dwScale (20), dwRate (24), dwStart (28)
+        AviTimeBase? timeBase = null;
+        Span<byte> strh = stackalloc byte[32];
+        foreach (var c in chunks)
+        {
+            if (c.Id != "strh" || c.DataSize < 32) continue;
+            data.Read(c.DataStart, strh);
+            if (!strh[..4].SequenceEqual("vids"u8)) continue;
+            uint scale = BinaryPrimitives.ReadUInt32LittleEndian(strh[20..]);
+            uint rate = BinaryPrimitives.ReadUInt32LittleEndian(strh[24..]);
+            uint start = BinaryPrimitives.ReadUInt32LittleEndian(strh[28..]);
+            if (scale > 0 && rate > 0) timeBase = new AviTimeBase(scale, rate, start);
+            break;
+        }
+        return new AviTiming(fps, timeBase);
     }
 
     private static bool IsVideoDataChunk(RiffChunk c) =>

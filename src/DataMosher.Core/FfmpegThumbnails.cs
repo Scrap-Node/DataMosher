@@ -53,21 +53,87 @@ public static class FfmpegThumbnails
     /// justement la précision qui compte pour l'aperçu avant/après d'un
     /// fichier moshé — se tromper de frame y montrerait la mauvaise bavure.
     /// </summary>
-    public static async Task ExtractFrameByIndexAsync(
-        FfmpegRunner runner, string sourcePath, int frameIndex, string outputJpegPath, CancellationToken ct = default)
+    public static Task ExtractFrameByIndexAsync(
+        FfmpegRunner runner, string sourcePath, int frameIndex, string outputJpegPath, CancellationToken ct = default) =>
+        ExtractAsync(runner, [], sourcePath, frameIndex, frameIndex, outputJpegPath, startNumber: null, ct);
+
+    /// <summary>
+    /// La même image que <see cref="ExtractFrameByIndexAsync"/>, octet pour
+    /// octet, mais décodée depuis l'I-frame <paramref name="keyframeIndex"/> qui
+    /// la précède au lieu du début du fichier : le coût ne dépend plus de la
+    /// place de la frame dans la vidéo. ffmpeg se positionne sur l'I-frame par
+    /// l'index de l'AVI, au quart de frame près (une demi-frame tomberait, par
+    /// arrondi, sur l'I-frame suivante quand deux se suivent), puis compte les
+    /// frames à partir d'elle, par le même filtre <c>select</c> : sans lui, le
+    /// JPEG change.
+    ///
+    /// À réserver à un fichier sain, comme la source importée : l'AVI moshé n'a
+    /// pas de B-frames non plus, mais ffmpeg y masque les dégâts d'une I-frame
+    /// détruite avec l'image d'avant, qu'on n'aurait pas décodée.
+    /// </summary>
+    /// <param name="keyframeIndex">Une I-frame, au plus <paramref name="frameIndex"/> ; 0 décode depuis le début.</param>
+    /// <param name="timeBase">La base de temps du flux (son "strh"), qui doit commencer à 0.</param>
+    public static Task ExtractFrameFromKeyframeAsync(
+        FfmpegRunner runner, string sourcePath, int frameIndex, int keyframeIndex, AviTimeBase timeBase, string outputJpegPath,
+        CancellationToken ct = default)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(outputJpegPath) is { Length: > 0 } dir ? dir : ".");
+        ArgumentNullException.ThrowIfNull(timeBase);
+        ArgumentOutOfRangeException.ThrowIfNegative(keyframeIndex);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(keyframeIndex, frameIndex);
+        if (!timeBase.CanSeek) throw new ArgumentException("Le flux ne commence pas à 0 : impossible de s'y positionner.", nameof(timeBase));
+        if (keyframeIndex == 0) return ExtractFrameByIndexAsync(runner, sourcePath, frameIndex, outputJpegPath, ct);
 
-        var result = await runner.RunFfmpegAsync(
-        [
-            "-y", "-hide_banner", "-loglevel", "error",
-            "-i", sourcePath,
-            "-vf", $"select='eq(n\\,{frameIndex.ToString(CultureInfo.InvariantCulture)})'",
-            "-vsync", "0", "-frames:v", "1", "-q:v", "3",
-            "-f", "image2", // voir la même note dans ExtractFrameAsync
-            outputJpegPath,
-        ], ct).ConfigureAwait(false);
+        return ExtractAsync(runner, SeekTo(keyframeIndex, timeBase), sourcePath, frameIndex - keyframeIndex, frameIndex - keyframeIndex,
+            outputJpegPath, startNumber: null, ct);
+    }
 
+    /// <summary>
+    /// Les frames d'indices décodés <c>[first, first + count)</c>, en un seul
+    /// décodage, écrites dans <paramref name="outputDirectory"/> sous
+    /// <c>{indice}.jpg</c> : les mêmes octets que <see cref="ExtractFrameByIndexAsync"/>
+    /// pour chacune. Décoder jusqu'à la première coûte bien plus que les
+    /// suivantes : l'aperçu moshé les prend d'avance, pour les pas ←/→.
+    /// </summary>
+    /// <returns>Le nombre d'images écrites, moins que <paramref name="count"/> au-delà de la fin.</returns>
+    public static async Task<int> ExtractFramesByIndexAsync(
+        FfmpegRunner runner, string sourcePath, int first, int count, string outputDirectory, CancellationToken ct = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(first);
+        ArgumentOutOfRangeException.ThrowIfLessThan(count, 1);
+        Directory.CreateDirectory(outputDirectory);
+        await ExtractAsync(runner, [], sourcePath, first, first + count - 1, Path.Combine(outputDirectory, "%d.jpg"), startNumber: first, ct)
+            .ConfigureAwait(false);
+        int written = 0;
+        for (int i = first; i < first + count; i++)
+            if (File.Exists(Path.Combine(outputDirectory, $"{i.ToString(CultureInfo.InvariantCulture)}.jpg"))) written++;
+        return written;
+    }
+
+    /// <summary>Se positionner sur une I-frame : par l'index de l'AVI, sans décoder ce qui précède.</summary>
+    private static string[] SeekTo(int keyframeIndex, AviTimeBase timeBase) =>
+        ["-noaccurate_seek", "-ss", timeBase.SecondsAt(keyframeIndex + 0.25).ToString("0.000000", CultureInfo.InvariantCulture)];
+
+    /// <summary>
+    /// Les frames <c>[first, last]</c>, comptées depuis le point de départ du
+    /// décodage. Le graphe de filtres est le même pour une frame et pour un
+    /// lot : de lui dépendent les octets du JPEG.
+    /// </summary>
+    private static async Task ExtractAsync(
+        FfmpegRunner runner, string[] seek, string sourcePath, int first, int last, string output, int? startNumber, CancellationToken ct)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(output) is { Length: > 0 } dir ? dir : ".");
+        string a = first.ToString(CultureInfo.InvariantCulture);
+        string b = last.ToString(CultureInfo.InvariantCulture);
+        var args = new List<string> { "-y", "-hide_banner", "-loglevel", "error" };
+        args.AddRange(seek);
+        args.AddRange(["-i", sourcePath]);
+        args.AddRange(["-vf", first == last ? $"select='eq(n\\,{a})'" : $"select='between(n\\,{a}\\,{b})'"]);
+        args.AddRange(["-vsync", "0", "-frames:v", (last - first + 1).ToString(CultureInfo.InvariantCulture), "-q:v", "3"]);
+        if (startNumber is { } n) args.AddRange(["-start_number", n.ToString(CultureInfo.InvariantCulture)]);
+        // voir la même note dans ExtractFrameAsync
+        args.AddRange(["-f", "image2", output]);
+
+        var result = await runner.RunFfmpegAsync(args, ct).ConfigureAwait(false);
         if (!result.Success)
         {
             throw new InvalidOperationException(

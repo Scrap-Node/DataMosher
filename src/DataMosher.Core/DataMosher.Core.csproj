@@ -8,6 +8,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="DataMosher.Core.Tests" />
+    <InternalsVisibleTo Include="DataMosher.Server.Tests" />
   </ItemGroup>
 
   <ItemGroup>
