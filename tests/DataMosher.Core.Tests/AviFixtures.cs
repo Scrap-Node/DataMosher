@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.RegularExpressions;
 
 namespace DataMosher.Core.Tests;
 
@@ -113,6 +114,55 @@ internal static class AviFixtures
         {
             File.Delete(path);
         }
+    }
+
+    /// <summary>
+    /// Comme <see cref="Generate"/>, à une cadence quelconque (« 30000/1001 »,
+    /// « 25 »…) et avec les réglages par défaut de <see cref="FfmpegImport"/>
+    /// (GOP de 12, qualité 5) : ce que donnerait l'import d'une source à cette
+    /// cadence. <paramref name="extra"/> s'ajoute aux options de l'encodeur.
+    /// </summary>
+    public static byte[] GenerateAtRate(string rate, int frameCount, int gopSize = 12, params string[] extra)
+    {
+        string[] args =
+        [
+            "-f", "lavfi", "-i", $"testsrc=size=160x120:rate={rate}",
+            "-frames:v", Inv(frameCount),
+            "-c:v", "mpeg4", "-vtag", "XVID", "-g", Inv(gopSize), "-qscale:v", "5",
+            .. extra,
+        ];
+        return RunFfmpegToFile(args, extension: "avi");
+    }
+
+    /// <summary>
+    /// Ce que le décodeur mpeg4 de ffmpeg lit dans l'en-tête de chaque VOP
+    /// (<c>-debug pict</c>), dans l'ordre du flux : type, vop_quant,
+    /// vop_fcode_forward et vop_time_increment. ffmpeg décode aussi la
+    /// première frame pour sonder le fichier, avec un autre décodeur : seules
+    /// comptent les lignes du décodeur qui en écrit le plus.
+    /// </summary>
+    public static IReadOnlyList<(char Type, int Quant, int FCode, int TimeIncrement)> DecoderVopHeaders(byte[] aviBytes)
+    {
+        string path = TempPath("avi");
+        File.WriteAllBytes(path, aviBytes);
+        try
+        {
+            var result = Runner.RunFfmpegAsync(
+                ["-hide_banner", "-loglevel", "debug", "-threads", "1", "-debug", "pict", "-i", path, "-f", "null", "-"])
+                .GetAwaiter().GetResult();
+            var lines = Regex.Matches(result.StandardError, @"\[mpeg4 @ (\w+)\] qp:(\d+) fc:(\d+),\d+ ([IPBS]) .*? tincr:(-?\d+)");
+            string decoder = lines.GroupBy(m => m.Groups[1].Value).MaxBy(g => g.Count())?.Key ?? "";
+            return lines
+                .Where(m => m.Groups[1].Value == decoder)
+                .Select(m => (m.Groups[4].Value[0], Int(m.Groups[2].Value), Int(m.Groups[3].Value), Int(m.Groups[5].Value)))
+                .ToList();
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+
+        static int Int(string s) => int.Parse(s, CultureInfo.InvariantCulture);
     }
 
     private static byte[] RunFfmpegToFile(string[] args, string extension)
