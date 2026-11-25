@@ -6,8 +6,14 @@ namespace DataMosher.Server;
 /// <summary>Bornes de l'import : taille maximale du rendu (Mo), taille maximale du fichier envoyé, GOP par défaut.</summary>
 public sealed record LimitsDto(int DefaultMaxMb, int MaxMbCeiling, int MaxUploadMb, int DefaultGop);
 
-/// <summary>Un historique : nombre d'entrées, et ce qu'on peut annuler ou rétablir.</summary>
-public sealed record HistoryDto(int Count, bool CanUndo, bool CanRedo);
+/// <summary>
+/// Un historique : nombre d'entrées, et ce qu'on peut annuler ou rétablir.
+/// <see cref="Merged"/> : pour la destruction, les passes fusionnées dans la
+/// base du journal, au-delà des 20 annulables. Elles ne s'annulent plus une à
+/// une, mais restent appliquées jusqu'au retour à l'original. Toujours 0 pour
+/// le montage.
+/// </summary>
+public sealed record HistoryDto(int Count, bool CanUndo, bool CanRedo, long Merged = 0);
 
 /// <summary>
 /// L'état d'une vidéo, renvoyé après chaque action. <see cref="Frames"/> porte

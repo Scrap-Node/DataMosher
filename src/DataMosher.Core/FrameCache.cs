@@ -31,6 +31,54 @@ public sealed class FrameCache(string directory)
         return PathFor(key);
     }
 
+    /// <summary>
+    /// Où écrire une entrée avant de la publier : un fichier caché du même
+    /// dossier, à un nom unique. Tant que <see cref="Commit"/> ne l'a pas
+    /// renommé, <see cref="TryGet"/> ne le voit pas : une extraction
+    /// interrompue (requête abandonnée, vidéo fermée, ffmpeg tué) ne laisse
+    /// jamais une image à moitié écrite passer pour prête.
+    /// </summary>
+    public string TempPathFor(string key)
+    {
+        System.IO.Directory.CreateDirectory(Directory);
+        return Path.Combine(Directory, $".{Sanitize(key)}.{Guid.NewGuid():N}.tmp");
+    }
+
+    /// <summary>Un dossier caché, à un nom unique, pour écrire plusieurs entrées d'un coup avant de les publier.</summary>
+    public string TempDirectory()
+    {
+        string path = Path.Combine(Directory, $".lot-{Guid.NewGuid():N}");
+        System.IO.Directory.CreateDirectory(path);
+        return path;
+    }
+
+    /// <summary>
+    /// Publie sous <paramref name="key"/> le fichier écrit à
+    /// <paramref name="tempPath"/>, par un renommage : tout ou rien. Une entrée
+    /// déjà publiée (deux extractions de la même image) est gardée, et le
+    /// fichier temporaire supprimé.
+    /// </summary>
+    /// <returns>Le chemin de l'entrée.</returns>
+    /// <exception cref="FileNotFoundException">Rien n'a été écrit à <paramref name="tempPath"/>.</exception>
+    public string Commit(string tempPath, string key)
+    {
+        string path = PathFor(key);
+        if (!File.Exists(tempPath)) throw new FileNotFoundException("Aucune image écrite pour cette entrée du cache.");
+        Retry.WhileLocked(() =>
+        {
+            try
+            {
+                File.Move(tempPath, path, overwrite: false);
+            }
+            catch (IOException) when (File.Exists(path))
+            {
+                // publiée entre-temps par une autre extraction, des mêmes octets
+                File.Delete(tempPath);
+            }
+        });
+        return path;
+    }
+
     public void Clear()
     {
         if (System.IO.Directory.Exists(Directory))

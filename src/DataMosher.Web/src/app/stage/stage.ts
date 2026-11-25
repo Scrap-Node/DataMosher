@@ -140,8 +140,8 @@ export class Stage {
       });
     });
 
-    // Timeline et mini-carte suivent l'état, la frame courante, la sélection,
-    // le zoom, le thème et la taille
+    // La timeline suit l'état, la frame courante, la sélection, le zoom, le
+    // thème et la taille
     afterRenderEffect(() => {
       const state = this.ws.state();
       const current = this.ws.currentFrame();
@@ -150,14 +150,25 @@ export class Stage {
       this.theme.theme();
       this.size();
       const timeline = this.timelineCanvas()?.nativeElement;
+      if (!state || !timeline) return;
+      untracked(() =>
+        drawTimeline(timeline, state.frames, current, view, this.colors(), {
+          selection,
+          pastes: pasteMarks(state),
+        }),
+      );
+    });
+
+    // La mini-carte montre toute la vidéo : ni la frame courante, ni la
+    // sélection, ni le zoom n'y changent rien. Sa fenêtre et sa tête de
+    // lecture sont des éléments posés dessus.
+    afterRenderEffect(() => {
+      const state = this.ws.state();
+      this.theme.theme();
+      this.size();
       const overview = this.overviewCanvas()?.nativeElement;
-      if (!state || !timeline || !overview) return;
-      untracked(() => {
-        const colors = this.colors();
-        const pastes = pasteMarks(state);
-        drawTimeline(timeline, state.frames, current, view, colors, { selection, pastes });
-        drawOverview(overview, state.frames, colors, pastes);
-      });
+      if (!state || !overview) return;
+      untracked(() => drawOverview(overview, state.frames, this.colors(), pasteMarks(state)));
     });
   }
 

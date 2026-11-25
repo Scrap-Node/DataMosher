@@ -47,7 +47,7 @@ internal static class DataMosherApi
 
         var video = api.MapGroup("/videos/{id}");
         video.MapGet("", (string id, MoshSessionStore store, CancellationToken ct) =>
-            WithSessionAsync(id, store, ct, s => Task.FromResult(Results.Ok(State(s)))));
+            WithSessionAsync(id, store, ct, (s, _) => Task.FromResult(Results.Ok(State(s)))));
         video.MapDelete("", (string id, MoshSessionStore store) => store.Remove(id) ? Results.NoContent() : Gone());
 
         // aperçus
@@ -67,7 +67,7 @@ internal static class DataMosherApi
         video.MapPost("/script/{step}", ScriptStepAsync);
 
         // destruction d'octets
-        video.MapGet("/destruction/estimate", EstimateAsync);
+        video.MapGet("/destruction/estimate", Estimate);
         video.MapPost("/destruction", DestroyAsync);
         video.MapPost("/destruction/{step}", JournalStepAsync);
 
@@ -78,7 +78,7 @@ internal static class DataMosherApi
         video.MapGet("/exports/{job}", ExportStatus);
         video.MapGet("/exports/{job}/file", ExportDownload);
         video.MapDelete("/exports/{job}", (string id, string job, MoshSessionStore store, CancellationToken ct) =>
-            WithSessionAsync(id, store, ct, s =>
+            WithSessionAsync(id, store, ct, (s, _) =>
             {
                 if (s.Export?.Id != job) return Task.FromResult(Results.NotFound());
                 s.DiscardExport();
@@ -129,8 +129,10 @@ internal static class DataMosherApi
             var frames = AviIndex.Parse(buffer);
             if (frames.Count == 0) throw new InvalidOperationException("aucune frame vidéo trouvée après import.");
 
-            double fps = AviIndex.ReadFrameRate(buffer);
-            var session = store.Add(new MoshSession(id, dir, name, buffer, frames, aviPath, mb, fps, runner));
+            // la cadence, et la base de temps qui sert à se positionner sur une I-frame pour les aperçus
+            var timing = AviIndex.ReadTiming(buffer);
+            var session = store.Add(new MoshSession(
+                id, dir, name, buffer, frames, aviPath, mb, timing.FramesPerSecond, runner, timeBase: timing.TimeBase));
             return Results.Created($"/api/videos/{id}", State(session));
         }
         catch (Exception ex)
@@ -187,20 +189,35 @@ internal static class DataMosherApi
             insertions,
             s.CombinedHash(),
             new HistoryDto(s.Script.Applied.Count, s.Script.CanUndo, s.Script.CanRedo),
-            new HistoryDto(s.Journal.History.Count, s.Journal.CanUndo, s.Journal.CanRedo));
+            new HistoryDto(s.Journal.History.Count, s.Journal.CanUndo, s.Journal.CanRedo, s.Journal.MergedPasses));
     }
 
     // ---------- aperçus ----------
 
-    private static Task<IResult> OriginalImageAsync(string id, int frame, HttpResponse response, MoshSessionStore store, CancellationToken ct) =>
-        WithSessionAsync(id, store, ct, async s =>
+    /// <summary>
+    /// La frame source. Sans le verrou de la vidéo : la source ne change jamais,
+    /// et son aperçu n'a pas à attendre un rendu moshé. Une vidéo fermée
+    /// pendant l'extraction répond comme une vidéo inconnue.
+    /// </summary>
+    private static async Task<IResult> OriginalImageAsync(
+        string id, int frame, HttpResponse response, MoshSessionStore store, CancellationToken ct)
+    {
+        if (store.Get(id) is not { } s) return Gone();
+        if (frame < 0 || frame >= s.Frames.Count) return Results.NotFound();
+        string? path;
+        try
         {
-            if (frame < 0 || frame >= s.Frames.Count) return Results.NotFound();
-            string path = await s.OriginalImageAsync(frame, ct);
-            // l'AVI source ne change jamais pendant la vie de la vidéo
-            response.Headers.CacheControl = "private, max-age=31536000, immutable";
-            return Results.File(path, "image/jpeg");
-        });
+            path = await s.OriginalImageAsync(frame, ct);
+        }
+        catch (OperationCanceledException) when (s.Closing.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            return Gone();
+        }
+        if (path is null || OpenImage(path) is not { } image) return Gone();
+        // l'AVI source ne change jamais pendant la vie de la vidéo
+        response.Headers.CacheControl = "private, max-age=31536000, immutable";
+        return Results.Stream(image, "image/jpeg");
+    }
 
     /// <summary>
     /// La frame dans le rendu moshé courant. <c>h</c> est le hash d'état que le
@@ -211,22 +228,23 @@ internal static class DataMosherApi
     /// </summary>
     private static Task<IResult> MoshedImageAsync(
         string id, int frame, string? h, int? slot, HttpResponse response, MoshSessionStore store, CancellationToken ct) =>
-        WithSessionAsync(id, store, ct, async s =>
+        WithSessionAsync(id, store, ct, async (s, token) =>
         {
             if (frame < 0 || frame >= s.Frames.Count) return Results.NotFound();
             if (h is not null && h != s.CombinedHash())
                 return Results.Problem(detail: "L'état a changé depuis : recharge l'aperçu.", statusCode: StatusCodes.Status409Conflict);
-            string? path = await s.MoshedImageAsync(frame, slot ?? 0, ct);
+            string? path = await s.MoshedImageAsync(frame, slot ?? 0, token);
             if (path is null)
                 return Results.Problem(detail: "Rien à montrer : le montage a supprimé toutes les frames.", statusCode: StatusCodes.Status404NotFound);
+            if (OpenImage(path) is not { } image) return Results.NotFound();
             response.Headers.CacheControl = h is null ? "no-store" : "private, max-age=31536000, immutable";
-            return Results.File(path, "image/jpeg");
+            return Results.Stream(image, "image/jpeg");
         });
 
     // ---------- montage ----------
 
     private static Task<IResult> EditAsync(string id, MoshSessionStore store, CancellationToken ct, Func<MoshSession, bool> edit) =>
-        WithSessionAsync(id, store, ct, s => Task.FromResult(Results.Ok(new ActionResult(edit(s), State(s)))));
+        WithSessionAsync(id, store, ct, (s, _) => Task.FromResult(Results.Ok(new ActionResult(edit(s), State(s)))));
 
     /// <summary>
     /// Colle les frames <c>[first, first + count)</c> après la frame
@@ -235,7 +253,7 @@ internal static class DataMosherApi
     /// </summary>
     private static Task<IResult> PasteAsync(
         string id, int frame, int first, int count, int? times, bool? pFramesOnly, MoshSessionStore store, CancellationToken ct) =>
-        WithSessionAsync(id, store, ct, s =>
+        WithSessionAsync(id, store, ct, (s, _) =>
         {
             try
             {
@@ -249,7 +267,7 @@ internal static class DataMosherApi
         });
 
     private static Task<IResult> ScriptStepAsync(string id, string step, MoshSessionStore store, CancellationToken ct) =>
-        WithSessionAsync(id, store, ct, s =>
+        WithSessionAsync(id, store, ct, (s, _) =>
         {
             bool changed;
             switch (step)
@@ -274,18 +292,23 @@ internal static class DataMosherApi
 
     // ---------- destruction d'octets ----------
 
-    private static Task<IResult> EstimateAsync(
-        string id, FrameScope scope, int frame, DestructionOperator op, int blockSize, MoshSessionStore store, CancellationToken ct) =>
-        WithSessionAsync(id, store, ct, s =>
-        {
-            var mask = s.Mask(scope, frame);
-            int block = MoshSession.EffectiveBlockSize(op, blockSize);
-            long blocks = mask.Regions.Sum(r => (r.Length + block - 1) / block);
-            return Task.FromResult(Results.Ok(new EstimateDto(mask.Regions.Count, mask.TotalBytes, blocks, block)));
-        });
+    /// <summary>
+    /// Ce qu'une passe toucherait. Sans le verrou de la vidéo : le masque ne
+    /// dépend que des frames de l'import, qui ne changent jamais, et
+    /// l'estimation n'a pas à attendre un rendu.
+    /// </summary>
+    private static IResult Estimate(
+        string id, FrameScope scope, int frame, DestructionOperator op, int blockSize, MoshSessionStore store)
+    {
+        if (store.Get(id) is not { } s) return Gone();
+        var mask = s.Mask(scope, frame);
+        int block = MoshSession.EffectiveBlockSize(op, blockSize);
+        long blocks = mask.Regions.Sum(r => (r.Length + block - 1) / block);
+        return Results.Ok(new EstimateDto(mask.Regions.Count, mask.TotalBytes, blocks, block));
+    }
 
     private static Task<IResult> DestroyAsync(string id, DestructionRequest req, MoshSessionStore store, CancellationToken ct) =>
-        WithSessionAsync(id, store, ct, s =>
+        WithSessionAsync(id, store, ct, (s, _) =>
         {
             var options = new DestructionOptions
             {
@@ -311,7 +334,7 @@ internal static class DataMosherApi
         });
 
     private static Task<IResult> JournalStepAsync(string id, string step, MoshSessionStore store, CancellationToken ct) =>
-        WithSessionAsync(id, store, ct, s =>
+        WithSessionAsync(id, store, ct, (s, _) =>
         {
             bool changed;
             switch (step)
@@ -338,11 +361,11 @@ internal static class DataMosherApi
     // ---------- lecture et export ----------
 
     private static Task<IResult> PlaybackAsync(string id, int frame, MoshSessionStore store, CancellationToken ct) =>
-        WithSessionAsync(id, store, ct, async s =>
+        WithSessionAsync(id, store, ct, async (s, token) =>
         {
             try
             {
-                return Results.Ok(await s.PreparePlaybackAsync(Math.Clamp(frame, 0, s.Frames.Count - 1), ct));
+                return Results.Ok(await s.PreparePlaybackAsync(Math.Clamp(frame, 0, s.Frames.Count - 1), token));
             }
             catch (InvalidOperationException ex)
             {
@@ -353,15 +376,32 @@ internal static class DataMosherApi
     /// <summary>
     /// Une image d'un clip préparé. Pas de verrou : les fichiers d'un clip ne
     /// changent plus une fois extraits, leur nom porte l'état dont ils viennent.
+    /// Un clip qui disparaît (vidéo fermée) répond 404, jamais une erreur.
     /// </summary>
     private static IResult PlaybackImage(string id, string clip, string kind, int index, HttpResponse response, MoshSessionStore store)
     {
         if (store.Get(id) is not { } s) return Gone();
         if (index < 0 || kind is not ("orig" or "mosh") || !IsSafeSegment(clip)) return Results.NotFound();
-        string path = Path.Combine(s.PlaybackDirectory(clip, kind), $"{index}.jpg");
-        if (!File.Exists(path)) return Results.NotFound();
+        if (OpenImage(Path.Combine(s.PlaybackDirectory(clip, kind), $"{index}.jpg")) is not { } image) return Results.NotFound();
         response.Headers.CacheControl = "private, max-age=31536000, immutable";
-        return Results.File(path, "image/jpeg");
+        return Results.Stream(image, "image/jpeg");
+    }
+
+    /// <summary>
+    /// Une image ouverte tout de suite, pendant que l'opération qui l'a
+    /// produite tient encore la vidéo : fermée ensuite, son dossier peut partir
+    /// sans couper la réponse. Null si elle n'existe pas ou plus.
+    /// </summary>
+    private static FileStream? OpenImage(string path)
+    {
+        try
+        {
+            return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 64 * 1024, FileOptions.Asynchronous);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return null;
+        }
     }
 
     /// <summary>
@@ -387,11 +427,11 @@ internal static class DataMosherApi
             savePath = type.Complete(chosen);
         }
 
-        return await WithSessionAsync(id, store, ct, async session =>
+        return await WithSessionAsync(id, store, ct, async (session, token) =>
         {
             try
             {
-                var job = await session.StartExportAsync(kind, savePath, ct);
+                var job = await session.StartExportAsync(kind, savePath, token);
                 return Results.Ok(new ExportStartDto(job.ToDto()));
             }
             catch (InvalidOperationException ex)
@@ -438,15 +478,35 @@ internal static class DataMosherApi
 
     // ---------- outils ----------
 
-    /// <summary>Exécute une opération sur une vidéo, sous son verrou ; 404 si elle n'est plus chargée.</summary>
+    /// <summary>
+    /// Exécute une opération sur une vidéo, sous son verrou ; 404 si elle n'est
+    /// plus chargée. L'opération reçoit un jeton annulé avec la requête ou à la
+    /// fermeture de la vidéo : fermée en cours de route, la vidéo répond 404,
+    /// comme une vidéo inconnue, et son dossier attend que l'opération en soit
+    /// sortie.
+    /// </summary>
     private static async Task<IResult> WithSessionAsync(
-        string id, MoshSessionStore store, CancellationToken ct, Func<MoshSession, Task<IResult>> action)
+        string id, MoshSessionStore store, CancellationToken ct, Func<MoshSession, CancellationToken, Task<IResult>> action)
     {
         if (store.Get(id) is not { } s) return Gone();
-        await s.Gate.WaitAsync(ct);
+        using var lease = s.TryEnter();
+        if (lease is null) return Gone();
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, s.Closing);
         try
         {
-            return await action(s);
+            await s.Gate.WaitAsync(linked.Token);
+        }
+        catch (OperationCanceledException) when (s.Closing.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            return Gone();
+        }
+        try
+        {
+            return await action(s, linked.Token);
+        }
+        catch (OperationCanceledException) when (s.Closing.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            return Gone();
         }
         finally
         {

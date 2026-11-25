@@ -1,10 +1,14 @@
 import { TestBed } from '@angular/core/testing';
 import { ScrapToast } from '@scrapnode/scrap-ui';
-import { DataMosherApi, type ActionResult, type ExportJob, type MoshState } from './api';
+import { DataMosherApi, type ActionResult, type Clip, type ExportJob, type MoshState } from './api';
+import { Player } from './player';
 import { Workspace } from './workspace';
 
-/** Un état minimal, avec `passes` passes de destruction au journal. */
-function state(passes: number, edits = 0): MoshState {
+/**
+ * Un état minimal, avec `passes` passes de destruction annulables au journal,
+ * et `merged` passes fusionnées dans sa base.
+ */
+function state(passes: number, edits = 0, merged = 0): MoshState {
   return {
     id: 'v1',
     fileName: 'clip.mp4',
@@ -17,9 +21,9 @@ function state(passes: number, edits = 0): MoshState {
     frames: [1, 0, 0, 0],
     duplicates: {},
     insertions: [],
-    hash: `h${passes}-${edits}`,
-    script: { count: edits, canUndo: edits > 0, canRedo: false },
-    journal: { count: passes, canUndo: passes > 0, canRedo: false },
+    hash: `h${passes}-${edits}-${merged}`,
+    script: { count: edits, canUndo: edits > 0, canRedo: false, merged: 0 },
+    journal: { count: passes, canUndo: passes > 0, canRedo: false, merged },
   };
 }
 
@@ -108,6 +112,145 @@ describe('Workspace, retours par toast', () => {
     expect(ws.modified()).toBe(true);
     ws.state.set(state(1, 0));
     expect(ws.modified()).toBe(true);
+  });
+
+  it('numérote la passe parmi les passes appliquées, fusionnées comprises', async () => {
+    // la 25e passe : 20 annulables, 5 fusionnées dans la base
+    api.destroy.mockResolvedValue(result(true, state(20, 0, 5)));
+    api.journalStep.mockResolvedValue(result(true, state(19, 0, 5)));
+    await ws.destroy();
+
+    const [item] = toast.items();
+    expect(item.message).toBe('Passe 25 appliquée');
+    // la barre d'état compte comme le toast
+    expect(ws.appliedPasses()).toBe(25);
+    toast.act(item.id);
+    await vi.waitFor(() => expect(api.journalStep).toHaveBeenCalledWith('v1', 'undo'));
+  });
+
+  it('garde la vidéo modifiée, et « Tout annuler » possible, tant que des passes fusionnées restent appliquées', () => {
+    expect(ws.canResetJournal()).toBe(false);
+    // toutes les passes annulables annulées : il ne reste que la base
+    ws.state.set({
+      ...state(0, 0, 5),
+      journal: { count: 0, canUndo: false, canRedo: true, merged: 5 },
+    });
+    expect(ws.modified()).toBe(true);
+    expect(ws.canResetJournal()).toBe(true);
+    ws.state.set(state(2));
+    expect(ws.canResetJournal()).toBe(true);
+    ws.state.set(state(0));
+    expect(ws.modified()).toBe(false);
+    expect(ws.canResetJournal()).toBe(false);
+  });
+});
+
+describe("Workspace, estimation d'une passe", () => {
+  let ws: Workspace;
+  let api: { estimate: ReturnType<typeof vi.fn> };
+
+  /** Les effets passent, puis le délai avant l'appel. */
+  const settle = async () => {
+    TestBed.tick();
+    await vi.advanceTimersByTimeAsync(200);
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    api = {
+      estimate: vi
+        .fn()
+        .mockResolvedValue({ regions: 1, bytes: 1, blocks: 1, effectiveBlockSize: 64 }),
+    };
+    TestBed.configureTestingModule({ providers: [{ provide: DataMosherApi, useValue: api }] });
+    ws = TestBed.inject(Workspace);
+  });
+
+  afterEach(() => vi.useRealTimers());
+
+  it('ne la redemande ni à chaque frame, ni à chaque édition, hors de la portée « frame courante »', async () => {
+    ws.state.set(state(0));
+    await settle();
+    expect(api.estimate).toHaveBeenCalledTimes(1);
+
+    // le masque ne dépend que des frames de l'import
+    ws.currentFrame.set(2);
+    await settle();
+    ws.state.set(state(1));
+    await settle();
+    expect(api.estimate).toHaveBeenCalledTimes(1);
+
+    // la portée « frame courante » suit la frame
+    ws.scope.set('CurrentFrame');
+    await settle();
+    expect(api.estimate).toHaveBeenLastCalledWith('v1', 'CurrentFrame', 2, 'Xor', 64);
+    ws.currentFrame.set(3);
+    await settle();
+    expect(api.estimate).toHaveBeenLastCalledWith('v1', 'CurrentFrame', 3, 'Xor', 64);
+
+    ws.blockSize.set(32);
+    await settle();
+    expect(api.estimate).toHaveBeenLastCalledWith('v1', 'CurrentFrame', 3, 'Xor', 32);
+    expect(api.estimate).toHaveBeenCalledTimes(4);
+  });
+});
+
+describe("Workspace, réponses de l'estimation", () => {
+  let ws: Workspace;
+  let api: { estimate: ReturnType<typeof vi.fn> };
+  const answer = (regions: number) => ({ regions, bytes: 1, blocks: 1, effectiveBlockSize: 64 });
+
+  const settle = async () => {
+    TestBed.tick();
+    await vi.advanceTimersByTimeAsync(200);
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    api = { estimate: vi.fn() };
+    TestBed.configureTestingModule({ providers: [{ provide: DataMosherApi, useValue: api }] });
+    ws = TestBed.inject(Workspace);
+  });
+
+  afterEach(() => vi.useRealTimers());
+
+  it('ignore une réponse arrivée après que la question a changé', async () => {
+    let slow!: (value: unknown) => void;
+    api.estimate
+      .mockReturnValueOnce(new Promise((resolve) => (slow = resolve)))
+      .mockResolvedValueOnce(answer(2));
+    ws.state.set(state(0));
+    await settle();
+    ws.scope.set('KeyframesOnly');
+    await settle();
+    expect(ws.estimate()?.regions).toBe(2);
+
+    // la réponse à la première question arrive en dernier : elle ne compte plus
+    slow(answer(1));
+    await settle();
+    expect(ws.estimate()?.regions).toBe(2);
+  });
+
+  it('ne fige pas un échec : la redemande tout de suite, puis à la prochaine action', async () => {
+    api.estimate
+      .mockRejectedValueOnce(new Error('Le serveur ne répond pas.'))
+      .mockRejectedValueOnce(new Error('Le serveur ne répond pas.'))
+      .mockResolvedValueOnce(answer(3));
+    ws.state.set(state(0));
+    await settle();
+    await settle();
+    expect(api.estimate).toHaveBeenCalledTimes(2);
+    expect(ws.estimate()).toBeNull();
+
+    // rien ne change : pas de nouvelle demande en boucle
+    await settle();
+    expect(api.estimate).toHaveBeenCalledTimes(2);
+
+    // une passe appliquée entre-temps : l'estimation repart, et revient
+    ws.state.set(state(1));
+    await settle();
+    expect(api.estimate).toHaveBeenCalledTimes(3);
+    expect(ws.estimate()?.regions).toBe(3);
   });
 });
 
@@ -303,5 +446,140 @@ describe('Workspace, export', () => {
     await ws.exportFile('avi');
     expect(messages()).toEqual([]);
     expect(ws.exportJob()).toBeNull();
+  });
+});
+
+describe('Workspace, une autre vidéo importée pendant une requête', () => {
+  let ws: Workspace;
+  let toast: ScrapToast;
+  let api: Record<string, ReturnType<typeof vi.fn>>;
+
+  /** Une promesse que le test résout quand il veut : la réponse d'une requête en vol. */
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (error: unknown) => void;
+    const promise = new Promise<T>((res, rej) => ((resolve = res), (reject = rej)));
+    return { promise, resolve, reject };
+  }
+
+  const video = (id: string, passes = 0): MoshState => ({
+    ...state(passes),
+    id,
+    hash: `${id}-${passes}`,
+  });
+  const file = (name: string) => new File([new Uint8Array(4)], name);
+
+  beforeEach(() => {
+    api = {
+      estimate: vi
+        .fn()
+        .mockResolvedValue({ regions: 1, bytes: 1, blocks: 1, effectiveBlockSize: 64 }),
+      destroy: vi.fn(),
+      import: vi.fn(),
+      remove: vi.fn().mockResolvedValue(undefined),
+      startExport: vi.fn(),
+      exportJob: vi.fn(),
+    };
+    TestBed.configureTestingModule({ providers: [{ provide: DataMosherApi, useValue: api }] });
+    ws = TestBed.inject(Workspace);
+    toast = TestBed.inject(ScrapToast);
+    ws.state.set(video('A'));
+  });
+
+  afterEach(() => toast.clear());
+
+  it("n'applique pas une passe de la vidéo A à la vidéo B importée entre-temps", async () => {
+    const pass = deferred<ActionResult>();
+    api['destroy'].mockReturnValue(pass.promise);
+    api['import'].mockResolvedValue(video('B'));
+
+    const destroying = ws.destroy();
+    await ws.import(file('b.mp4'));
+    expect(ws.state()?.id).toBe('B');
+
+    pass.resolve(result(true, video('A', 1)));
+    await destroying;
+    expect(ws.state()?.id).toBe('B');
+    expect(ws.state()?.journal.count).toBe(0);
+    expect(toast.items()).toEqual([]);
+    expect(api['remove']).toHaveBeenCalledWith('A');
+  });
+
+  it("ne dit pas d'erreur quand la vidéo A, fermée par l'import de B, ne répond plus", async () => {
+    const pass = deferred<ActionResult>();
+    api['destroy'].mockReturnValue(pass.promise);
+    api['import'].mockResolvedValue(video('B'));
+
+    const destroying = ws.destroy();
+    await ws.import(file('b.mp4'));
+    pass.reject(new Error("Cette vidéo n'est plus chargée : réimporte-la."));
+    await destroying;
+    expect(ws.state()?.id).toBe('B');
+    expect(toast.items()).toEqual([]);
+  });
+
+  it('garde le dernier import lancé, même si le précédent finit après lui', async () => {
+    const first = deferred<MoshState>();
+    api['import'].mockReturnValueOnce(first.promise).mockResolvedValueOnce(video('C'));
+
+    const slow = ws.import(file('b.mp4'));
+    await ws.import(file('c.mp4'));
+    expect(ws.state()?.id).toBe('C');
+
+    first.resolve(video('B'));
+    await slow;
+    expect(ws.state()?.id).toBe('C');
+    // la vidéo B, jamais affichée, ne reste pas ouverte sur le serveur
+    expect(api['remove']).toHaveBeenCalledWith('B');
+    expect(ws.importing()).toBe(false);
+  });
+
+  it('ne lit pas le clip de la vidéo A sur la vidéo B, même à la même clé', async () => {
+    const clip = deferred<Clip>();
+    api['playback'] = vi.fn().mockReturnValue(clip.promise);
+    api['import'].mockResolvedValue(video('B'));
+    // deux vidéos fraîchement importées ont la même clé d'état
+    ws.state.set({ ...video('A'), hash: 'neuve' });
+    api['import'].mockResolvedValue({ ...video('B'), hash: 'neuve' });
+
+    const playing = ws.playPause();
+    await ws.import(file('b.mp4'));
+    clip.resolve({
+      origClip: 'o0-3',
+      moshClip: 'neuve',
+      start: 0,
+      end: 4,
+      mapped: [0, 1, 2, 3],
+      positions: [0, 1, 2, 3],
+      slots: [0, 0, 0, 0],
+      fps: 25,
+    });
+    await playing;
+    expect(TestBed.inject(Player).clip()).toBeNull();
+  });
+
+  it("abandonne sans bruit l'export de la vidéo A quand B est importée", async () => {
+    const started = deferred<{ job: ExportJob | null }>();
+    api['startExport'].mockReturnValue(started.promise);
+    api['import'].mockResolvedValue(video('B'));
+
+    const exporting = ws.exportFile('mp4');
+    await ws.import(file('b.mp4'));
+    started.resolve({
+      job: {
+        id: 'j1',
+        format: 'Mp4',
+        state: 'Running',
+        progress: 0,
+        fileName: 'clip-moshed.mp4',
+        path: null,
+        encoder: null,
+        error: null,
+      },
+    });
+    await exporting;
+    expect(ws.exportJob()).toBeNull();
+    expect(api['exportJob']).not.toHaveBeenCalled();
+    expect(toast.items()).toEqual([]);
   });
 });

@@ -10,9 +10,12 @@ namespace DataMosher.Server;
 /// Une vidéo importée et tout ce qui la suit : l'AVI source, le montage
 /// (<see cref="SequenceScript"/>) et la destruction d'octets (son propre journal),
 /// les aperçus et les clips de lecture, rangés dans un dossier temporaire qui
-/// lui appartient. Toutes les opérations passent une à une par
+/// lui appartient. Les opérations sur l'état passent une à une par
 /// <see cref="Gate"/> : rendu de l'AVI moshé et extractions ffmpeg ne doivent
-/// jamais se croiser.
+/// jamais se croiser. Les aperçus de la source, qui ne change jamais, s'en
+/// passent. Toute opération qui écrit dans le dossier y entre par
+/// <see cref="TryEnter"/> : la fermeture l'arrête, puis attend sa sortie
+/// avant de supprimer le dossier.
 /// </summary>
 public sealed class MoshSession : IDisposable
 {
@@ -26,6 +29,14 @@ public sealed class MoshSession : IDisposable
     /// <summary>Copies d'un même collage, au plus : comme la duplication.</summary>
     public const int MaxPasteTimes = 40;
 
+    /// <summary>
+    /// Aperçus moshés extraits d'un coup : la frame demandée et les suivantes.
+    /// L'AVI moshé se décode depuis le début (ses I-frames détruites ne
+    /// permettent pas de s'y positionner) ; décoder jusqu'à la frame coûte
+    /// bien plus que les quelques JPEG en plus, que les pas → trouvent prêts.
+    /// </summary>
+    public const int MoshedPreviewBatch = 12;
+
     private const long Mb = 1024L * 1024L;
 
     private readonly FfmpegRunner _runner;
@@ -34,9 +45,20 @@ public sealed class MoshSession : IDisposable
 
     private string? _lastRenderedHash;
 
+    /// <summary>La structure de l'AVI, relevée au premier rendu : les passes n'y touchent jamais.</summary>
+    private AviLayout? _layout;
+
+    /// <summary>Pour chaque frame, l'I-frame qui la précède ou elle-même ; 0 sans I-frame avant elle.</summary>
+    private readonly int[] _keyframeBefore;
+
+    /// <summary>Les extractions d'images de la source en cours, partagées par les demandes d'une même frame.</summary>
+    private readonly SharedTasks _originals = new();
+
+    /// <param name="timeBase">La base de temps du flux vidéo, lue à l'import : de quoi décoder un
+    /// aperçu de la source depuis l'I-frame qui le précède. Sans elle, depuis le début.</param>
     public MoshSession(
         string id, string directory, string fileName, FileBuffer buffer, IReadOnlyList<VideoFrame> frames,
-        string sourceAviPath, int maxMb, double fps, FfmpegRunner runner, int maxUndoSteps = 20)
+        string sourceAviPath, int maxMb, double fps, FfmpegRunner runner, int maxUndoSteps = 20, AviTimeBase? timeBase = null)
     {
         Id = id;
         Directory = directory;
@@ -56,6 +78,13 @@ public sealed class MoshSession : IDisposable
         Fps = fps;
         _origCache = new FrameCache(Path.Combine(directory, "cache-orig"));
         _moshCache = new FrameCache(Path.Combine(directory, "cache-mosh"));
+        TimeBase = timeBase;
+        _keyframeBefore = new int[frames.Count];
+        for (int i = 0, key = 0; i < frames.Count; i++)
+        {
+            if (frames[i].IsKeyframe) key = i;
+            _keyframeBefore[i] = key;
+        }
     }
 
     public string Id { get; }
@@ -69,6 +98,16 @@ public sealed class MoshSession : IDisposable
     public SequenceScript Script { get; } = new();
     public OperationJournal Journal { get; }
     public SemaphoreSlim Gate { get; } = new(1, 1);
+
+    /// <summary>La base de temps du flux vidéo de la source, si l'import l'a lue.</summary>
+    public AviTimeBase? TimeBase { get; }
+
+    /// <summary>
+    /// Pour les tests : appelé juste avant chaque extraction ffmpeg, avec ce
+    /// qui s'extrait et le jeton de l'extraction. De quoi compter les
+    /// extractions, ou en retenir une pour fermer la vidéo pendant ce temps.
+    /// </summary>
+    internal Func<string, CancellationToken, Task>? BeforeExtraction { get; set; }
 
     /// <summary>
     /// Frames touchées par une passe de destruction, tenues à jour à chaque
@@ -87,7 +126,35 @@ public sealed class MoshSession : IDisposable
     /// Le montage et la destruction modifient chacun ce que montre le rendu
     /// moshé : la clé de cache dépend des deux.
     /// </summary>
-    public string CombinedHash() => $"{Script.ComputeHash()}-{JournalHash()}";
+    public string CombinedHash() => $"{MontageHash()}-{JournalHash()}";
+
+    /// <summary>
+    /// Le montage par ce qu'il produit, son plan, et non par l'historique qui
+    /// y mène : supprimer puis restaurer une I-frame retrouve la clé, donc le
+    /// rendu et les aperçus déjà faits, au lieu de tout refaire pour une
+    /// sortie identique. Sans montage, la même clé qu'avant
+    /// (<see cref="SequenceScript.ComputeHash"/> d'un script vide).
+    /// </summary>
+    private string MontageHash()
+    {
+        var plan = Script.EffectivePlan();
+        var text = new StringBuilder();
+        foreach (var (frame, op) in plan.Units.OrderBy(p => p.Key))
+        {
+            text.Append(op switch
+            {
+                DeleteUnit => string.Create(CultureInfo.InvariantCulture, $"D{frame};"),
+                RepeatUnit r => string.Create(CultureInfo.InvariantCulture, $"R{frame}x{r.Times};"),
+                _ => throw new InvalidOperationException($"Opération de montage inattendue dans le plan : {op}."),
+            });
+        }
+        foreach (var (after, pastes) in plan.Insertions.OrderBy(p => p.Key))
+        {
+            foreach (var p in pastes)
+                text.Append(CultureInfo.InvariantCulture, $"I{after}:{p.First}+{p.Count}x{p.Times}{(p.SkipKeyUnits ? "p" : "")};");
+        }
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString())))[..16];
+    }
 
     /// <summary>
     /// Les passes en vigueur, par leur numéro (<see cref="DestructionBatch.Id"/>,
@@ -182,13 +249,13 @@ public sealed class MoshSession : IDisposable
 
     // ---------- destruction d'octets ----------
 
+    /// <summary>Le fichier importé dépassait la taille maximale et a été coupé ; jamais pour un AVI, refusé plutôt.</summary>
+    public bool Truncated => false;
+
     /// <summary>
     /// Taille de bloc réellement appliquée : le moteur la relève au minimum utile
     /// de l'opérateur, en deçà duquel il ne changerait aucun octet.
     /// </summary>
-    /// <summary>Le fichier importé dépassait la taille maximale et a été coupé ; jamais pour un AVI, refusé plutôt.</summary>
-    public bool Truncated => false;
-
     public static int EffectiveBlockSize(DestructionOperator op, int blockSize) =>
         Math.Max(DestructionEngine.MinBlockSize(op), Math.Clamp(blockSize, 1, 512));
 
@@ -229,14 +296,43 @@ public sealed class MoshSession : IDisposable
 
     // ---------- aperçus ----------
 
-    /// <summary>La frame source, en JPEG, mise en cache pour toute la session.</summary>
-    public async Task<string> OriginalImageAsync(int frame, CancellationToken ct)
+    /// <summary>
+    /// La frame source, en JPEG, mise en cache pour toute la session. Sans le
+    /// verrou de la session : la source ne change jamais, son aperçu n'attend
+    /// pas un rendu moshé. Elle se décode depuis l'I-frame qui la précède, au
+    /// lieu du début du fichier. Deux demandes de la même frame partagent la
+    /// même extraction, qui ne s'arrête que si plus aucune ne l'attend, ou si
+    /// la vidéo se ferme.
+    /// </summary>
+    /// <returns>Le chemin du JPEG ; null si la vidéo se ferme.</returns>
+    public async Task<string?> OriginalImageAsync(int frame, CancellationToken ct)
     {
         string key = $"f{frame}";
         if (_origCache.TryGet(key, out string path)) return path;
-        path = _origCache.Reserve(key);
-        await FfmpegThumbnails.ExtractFrameByIndexAsync(_runner, SourceAviPath, frame, path, ct);
-        return path;
+        return await _originals.RunAsync(key, token => ExtractOriginalAsync(frame, key, token), Closing, ct);
+    }
+
+    private async Task<string?> ExtractOriginalAsync(int frame, string key, CancellationToken ct)
+    {
+        using var lease = TryEnter();
+        if (lease is null) return null;
+        if (_origCache.TryGet(key, out string done)) return done;
+
+        string temp = _origCache.TempPathFor(key);
+        try
+        {
+            if (BeforeExtraction is { } hook) await hook($"original {frame}", ct);
+            int keyframe = _keyframeBefore[frame];
+            if (TimeBase is { CanSeek: true } timeBase && keyframe > 0)
+                await FfmpegThumbnails.ExtractFrameFromKeyframeAsync(_runner, SourceAviPath, frame, keyframe, timeBase, temp, ct);
+            else
+                await FfmpegThumbnails.ExtractFrameByIndexAsync(_runner, SourceAviPath, frame, temp, ct);
+            return _origCache.Commit(temp, key);
+        }
+        finally
+        {
+            TryDeleteFile(temp);
+        }
     }
 
     /// <summary>
@@ -255,13 +351,37 @@ public sealed class MoshSession : IDisposable
         if (slot > 0 && slot < output.CountAt(frame)) outputIndex += slot;
 
         string hash = CombinedHash();
-        string key = $"{hash}-{outputIndex}";
-        if (_moshCache.TryGet(key, out string path)) return path;
-        path = _moshCache.Reserve(key);
+        KeepPreviewsOf(hash);
+        if (_moshCache.TryGet(MoshedKey(hash, outputIndex), out string path)) return path;
         await EnsureMoshedRenderAsync(hash, ct);
-        await FfmpegThumbnails.ExtractFrameByIndexAsync(_runner, MoshedAviPath, outputIndex, path, ct);
-        return path;
+
+        // la frame et celles qui la suivent, jusqu'à la première déjà prête
+        int count = 1;
+        while (count < MoshedPreviewBatch && outputIndex + count < output.Count
+               && !_moshCache.TryGet(MoshedKey(hash, outputIndex + count), out _))
+            count++;
+        string batch = _moshCache.TempDirectory();
+        try
+        {
+            if (BeforeExtraction is { } hook) await hook($"moshé {outputIndex}+{count}", ct);
+            await FfmpegThumbnails.ExtractFramesByIndexAsync(_runner, MoshedAviPath, outputIndex, count, batch, ct);
+            for (int i = outputIndex; i < outputIndex + count; i++)
+            {
+                string written = Path.Combine(batch, $"{i.ToString(CultureInfo.InvariantCulture)}.jpg");
+                if (File.Exists(written)) path = _moshCache.Commit(written, MoshedKey(hash, i));
+            }
+        }
+        finally
+        {
+            MoshSessionStore.TryDelete(batch);
+        }
+        return _moshCache.TryGet(MoshedKey(hash, outputIndex), out path)
+            ? path
+            : throw new InvalidOperationException($"ffmpeg n'a rendu aucune image pour la frame {outputIndex} de la sortie.");
     }
+
+    private static string MoshedKey(string hash, int outputIndex) =>
+        string.Create(CultureInfo.InvariantCulture, $"{hash}-{outputIndex}");
 
     /// <summary>
     /// Garde l'AVI moshé aligné sur l'état courant, sans jamais le refaire deux
@@ -274,15 +394,22 @@ public sealed class MoshSession : IDisposable
         // pour à jour. Le rendu s'écrit en flux, sans être tenu en mémoire, et
         // tout ou rien : l'ancien mosh.avi reste en place jusqu'au dernier octet.
         _lastRenderedHash = null;
-        await ExportFile.WriteAsync(MoshedAviPath, (stream, c) => AviWriter.WriteAsync(Buffer, Script, stream, c), ct);
+        // La structure relevée une fois, depuis les frames de l'import : un
+        // rendu ne relit plus en-têtes ni index à travers les couches du buffer
+        var layout = _layout ??= AviLayout.Read(Buffer, Frames);
+        await ExportFile.WriteAsync(MoshedAviPath, (stream, c) => AviWriter.WriteAsync(Buffer, layout, Script, stream, c), ct);
         _lastRenderedHash = hash;
     }
 
     // ---------- lecture ----------
 
     /// <summary>
-    /// Prépare la lecture autour d'une frame : les JPEG originaux (extraits une
-    /// fois par import) et ceux du rendu moshé courant, dans la fenêtre jouée.
+    /// Prépare la lecture autour d'une frame : les JPEG du rendu moshé courant
+    /// dans la fenêtre jouée, et ceux des frames de la source que cette fenêtre
+    /// montre en regard, seulement elles. Les deux s'extraient en même temps ;
+    /// la source, depuis l'I-frame qui précède la fenêtre. Un clip n'est publié
+    /// qu'entier : une préparation interrompue ne laisse rien qui passe pour
+    /// prêt. Seuls les clips récents restent sur le disque.
     /// </summary>
     public async Task<PlaybackDto> PreparePlaybackAsync(int frame, CancellationToken ct)
     {
@@ -295,26 +422,49 @@ public sealed class MoshSession : IDisposable
 
         int center = Math.Max(0, output.FindSlot(frame));
         int start = 0, end = output.Count;
-        if (output.Count > MaxPlaybackFrames)
+        if (output.Count > PlaybackWindow)
         {
-            start = Math.Clamp(center - MaxPlaybackFrames / 2, 0, output.Count - MaxPlaybackFrames);
-            end = start + MaxPlaybackFrames;
+            start = Math.Clamp(center - PlaybackWindow / 2, 0, output.Count - PlaybackWindow);
+            end = start + PlaybackWindow;
         }
+        var window = output.Slots.Skip(start).Take(end - start).ToArray();
 
-        string origDir = PlaybackDirectory("orig", "orig");
-        if (!System.IO.Directory.Exists(origDir) || !System.IO.Directory.EnumerateFiles(origDir, "*.jpg").Any())
-            await FfmpegFrames.ExtractAllAsync(_runner, SourceAviPath, origDir, ct: ct);
-
-        bool windowed = end - start < output.Count;
-        string moshClip = windowed ? $"{hash}-w{start}" : hash;
-        string moshDir = PlaybackDirectory(moshClip, "mosh");
-        if (!System.IO.Directory.Exists(moshDir) || !System.IO.Directory.EnumerateFiles(moshDir, "*.jpg").Any())
+        // La source : de la plus petite à la plus grande frame que la fenêtre
+        // montre. Un clip qui les couvre déjà sert de nouveau ; sinon, les
+        // bornes s'arrondissent à une demi-fenêtre, pour que la fenêtre
+        // décalée d'une frame par une édition retombe sur le même clip.
+        int first = window.Min(s => s.Source), last = window.Max(s => s.Source);
+        string origClip;
+        var reused = _origClips.FindLast(c => c.First <= first && last <= c.Last);
+        if (reused.Name is not null)
         {
-            await FfmpegFrames.ExtractAllAsync(
-                _runner, MoshedAviPath, moshDir,
-                rangeStart: windowed ? start : null,
-                rangeEndExclusive: windowed ? end : null,
-                ct: ct);
+            (origClip, first, last) = reused;
+        }
+        else
+        {
+            int grid = Math.Max(1, PlaybackWindow / 2);
+            first = first / grid * grid;
+            last = Math.Min(Frames.Count - 1, (last / grid + 1) * grid - 1);
+            origClip = string.Create(CultureInfo.InvariantCulture, $"o{first}-{last}");
+        }
+        bool windowed = end - start < output.Count;
+        string moshClip = windowed ? string.Create(CultureInfo.InvariantCulture, $"{hash}-w{start}") : hash;
+
+        try
+        {
+            await Task.WhenAll(
+                EnsureClipAsync(origClip, "orig", dir => ExtractSourceAsync(dir, first, last + 1, ct), ct),
+                EnsureClipAsync(moshClip, "mosh", dir => FfmpegFrames.ExtractAllAsync(
+                    _runner, MoshedAviPath, dir,
+                    rangeStart: windowed ? start : null,
+                    rangeEndExclusive: windowed ? end : null,
+                    ct: ct), ct));
+        }
+        finally
+        {
+            // un clip publié compte parmi les récents, même si l'autre a échoué
+            if (System.IO.Directory.Exists(PlaybackDirectory(origClip, "orig"))) KeepRecent(_origClips, (origClip, first, last), KeptOrigClips);
+            if (System.IO.Directory.Exists(PlaybackDirectory(moshClip, "mosh"))) KeepRecent(_moshClips, (moshClip, start, end), KeptMoshClips);
         }
 
         // Le rang de chaque frame parmi celles qui jouent à sa position, compté
@@ -323,16 +473,131 @@ public sealed class MoshSession : IDisposable
         for (int i = 1; i < slots.Length; i++)
             slots[i] = output.Slots[i].Position == output.Slots[i - 1].Position ? slots[i - 1] + 1 : 0;
 
-        var window = output.Slots.Skip(start).Take(end - start).ToArray();
         return new PlaybackDto(
-            "orig", moshClip, start, end,
+            origClip, moshClip, start, end,
             window.Select(s => s.Source).ToArray(),
             window.Select(s => s.Position).ToArray(),
             slots[start..end],
             Fps);
     }
 
-    /// <summary>Dossier des JPEG d'un clip : « orig » pour la source, le hash de l'état pour un rendu moshé.</summary>
+    /// <summary>
+    /// Frames de sortie jouées au plus : au-delà de <see cref="MaxPlaybackFrames"/>,
+    /// une fenêtre autour de la tête de lecture. Réglable pour les tests.
+    /// </summary>
+    internal int PlaybackWindow { get; set; } = MaxPlaybackFrames;
+
+    /// <summary>Les frames <c>[first, endExclusive)</c> de la source, depuis l'I-frame qui précède la première.</summary>
+    private Task ExtractSourceAsync(string dir, int first, int endExclusive, CancellationToken ct) =>
+        TimeBase is { CanSeek: true } timeBase
+            ? FfmpegFrames.ExtractRangeFromKeyframeAsync(_runner, SourceAviPath, dir, first, endExclusive, _keyframeBefore[first], timeBase, ct: ct)
+            : FfmpegFrames.ExtractAllAsync(_runner, SourceAviPath, dir, rangeStart: first, rangeEndExclusive: endExclusive, ct: ct);
+
+    /// <summary>
+    /// Un clip publié est entier : ffmpeg l'écrit dans un dossier caché, qui
+    /// prend son nom une fois l'extraction finie. Sans le dossier, rien n'est prêt.
+    /// </summary>
+    private async Task EnsureClipAsync(string clip, string kind, Func<string, Task> extract, CancellationToken ct)
+    {
+        string dir = PlaybackDirectory(clip, kind);
+        if (System.IO.Directory.Exists(dir)) return;
+        string temp = Path.Combine(Path.GetDirectoryName(dir)!, $".{kind}-{Guid.NewGuid():N}");
+        System.IO.Directory.CreateDirectory(temp);
+        try
+        {
+            if (BeforeExtraction is { } hook) await hook($"lecture {kind}", ct);
+            await extract(temp);
+            // Sous Windows, un antivirus ou l'indexeur qui lit encore un JPEG
+            // tout juste écrit fait refuser le renommage un instant : on retente
+            Retry.WhileLocked(() =>
+            {
+                if (!System.IO.Directory.Exists(dir)) System.IO.Directory.Move(temp, dir);
+            });
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && System.IO.Directory.Exists(dir))
+        {
+            // publié entre-temps
+        }
+        finally
+        {
+            MoshSessionStore.TryDelete(temp);
+        }
+    }
+
+    // ---------- disque ----------
+
+    /// <summary>Clips de lecture gardés sur le disque, de chaque sorte : le courant et le précédent.</summary>
+    internal const int KeptOrigClips = 2;
+
+    /// <inheritdoc cref="KeptOrigClips"/>
+    internal const int KeptMoshClips = 2;
+
+    /// <summary>
+    /// États dont les aperçus moshés restent sur le disque : de quoi annuler
+    /// et rétablir sans tout réextraire. Le cache de la reprise (lot 5) les
+    /// reprendra.
+    /// </summary>
+    internal const int KeptPreviewStates = 4;
+
+    // les plus récents en dernier ; changés sous le verrou de la session
+    private readonly List<(string Name, int First, int Last)> _origClips = [];
+    private readonly List<(string Name, int First, int Last)> _moshClips = [];
+    private readonly List<string> _previewStates = [];
+
+    /// <summary>Met un clip en tête des récents, et supprime ceux qui dépassent.</summary>
+    private void KeepRecent(List<(string Name, int First, int Last)> clips, (string Name, int First, int Last) clip, int kept)
+    {
+        clips.RemoveAll(c => c.Name == clip.Name);
+        clips.Add(clip);
+        while (clips.Count > kept)
+        {
+            Discard(Path.Combine(Directory, "playback", clips[0].Name));
+            clips.RemoveAt(0);
+        }
+    }
+
+    /// <summary>
+    /// Supprime un clip sans faire attendre la lecture : 1 200 fichiers à
+    /// effacer. Il change d'abord de nom, d'un coup : le même clip, demandé de
+    /// nouveau, ne retrouve jamais un dossier à moitié effacé.
+    /// </summary>
+    private void Discard(string dir)
+    {
+        string trash = Path.Combine(Path.GetDirectoryName(dir)!, $".corbeille-{Guid.NewGuid():N}");
+        try
+        {
+            System.IO.Directory.Move(dir, trash);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // déjà parti, ou une image encore ouverte (Windows) : il partira avec la vidéo
+            return;
+        }
+        // la fermeture de la vidéo attend cet effacement, plutôt que de le croiser
+        var lease = TryEnter();
+        if (lease is null) return;
+        _ = Task.Run(() =>
+        {
+            using (lease) MoshSessionStore.TryDelete(trash);
+        });
+    }
+
+    /// <summary>Met un état en tête des récents, et supprime les aperçus moshés de ceux qui dépassent.</summary>
+    private void KeepPreviewsOf(string hash)
+    {
+        _previewStates.Remove(hash);
+        _previewStates.Add(hash);
+        while (_previewStates.Count > KeptPreviewStates)
+        {
+            string old = _previewStates[0];
+            _previewStates.RemoveAt(0);
+            if (!System.IO.Directory.Exists(_moshCache.Directory)) continue;
+            foreach (string file in System.IO.Directory.EnumerateFiles(_moshCache.Directory, old + "-*"))
+                TryDeleteFile(file);
+        }
+    }
+
+    /// <summary>Dossier des JPEG d'un clip : <c>o{première}-{dernière}</c> pour la source, le hash de l'état pour un rendu moshé.</summary>
     public string PlaybackDirectory(string clip, string kind) => Path.Combine(Directory, "playback", clip, kind);
 
     // ---------- export ----------
@@ -392,7 +657,14 @@ public sealed class MoshSession : IDisposable
 
         string source = Path.Combine(job.Directory, "source.avi");
         File.Copy(MoshedAviPath, source);
-        _ = Task.Run(() => EncodeMp4Async(job, source, frames));
+        // l'encodage écrit dans le dossier de la vidéo : sa fermeture l'attend
+        var lease = TryEnter();
+        if (lease is null)
+        {
+            job.Cancel();
+            return job;
+        }
+        _ = Task.Run(() => EncodeMp4Async(job, source, frames, lease));
         return job;
     }
 
@@ -405,8 +677,9 @@ public sealed class MoshSession : IDisposable
         MoshSessionStore.TryDelete(job.Directory);
     }
 
-    private async Task EncodeMp4Async(ExportJob job, string source, int frames)
+    private async Task EncodeMp4Async(ExportJob job, string source, int frames, Lease lease)
     {
+        using var _ = lease;
         try
         {
             using var file = ExportFile.Create(job.OutputPath);
@@ -437,6 +710,87 @@ public sealed class MoshSession : IDisposable
     }
 
     private bool IsFrame(int frame) => frame >= 0 && frame < Frames.Count;
+
+    private static void TryDeleteFile(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // un fichier caché du cache, qui part avec le dossier
+        }
+    }
+
+    // ---------- vie de la session ----------
+
+    private readonly CancellationTokenSource _closing = new();
+    private readonly Lock _life = new();
+    private int _users;
+    private bool _closed;
+    private TaskCompletionSource? _drained;
+
+    /// <summary>Annulé à la fermeture : les opérations en cours s'arrêtent, ffmpeg compris.</summary>
+    public CancellationToken Closing => _closing.Token;
+
+    /// <summary>
+    /// Entre dans la session pour une opération qui écrit dans son dossier.
+    /// Tant que le jeton n'est pas rendu, le dossier n'est pas supprimé.
+    /// </summary>
+    /// <returns>Le jeton, à disposer en sortant ; null si la vidéo se ferme.</returns>
+    internal Lease? TryEnter()
+    {
+        lock (_life)
+        {
+            if (_closed) return null;
+            _users++;
+        }
+        return new Lease(this);
+    }
+
+    private void Leave()
+    {
+        TaskCompletionSource? drained = null;
+        lock (_life)
+        {
+            if (--_users == 0 && _closed) drained = _drained;
+        }
+        drained?.TrySetResult();
+    }
+
+    /// <summary>
+    /// Ferme la session : plus aucune opération n'y entre, et celles en cours
+    /// s'arrêtent. La tâche s'achève quand la dernière est sortie : le dossier
+    /// peut alors partir.
+    /// </summary>
+    internal Task CloseAsync()
+    {
+        TaskCompletionSource drained;
+        lock (_life)
+        {
+            if (!_closed)
+            {
+                _closed = true;
+                _drained = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                if (_users == 0) _drained.TrySetResult();
+            }
+            drained = _drained!;
+        }
+        _closing.Cancel();
+        return drained.Task;
+    }
+
+    /// <summary>Une opération en cours dans la session ; la disposer l'en fait sortir, une fois.</summary>
+    internal sealed class Lease(MoshSession session) : IDisposable
+    {
+        private int _left;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _left, 1) == 0) session.Leave();
+        }
+    }
 
     /// <summary>Lâche les fichiers ouverts du buffer ; le dossier, lui, part avec le store.</summary>
     public void Dispose() => Buffer.Dispose();

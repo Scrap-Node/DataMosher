@@ -17,6 +17,12 @@ export interface HistoryState {
   count: number;
   canUndo: boolean;
   canRedo: boolean;
+  /**
+   * Destruction seulement : les passes fusionnées dans la base, au-delà des
+   * annulables. Elles ne s'annulent plus une à une, mais restent appliquées
+   * jusqu'au retour à l'original. Toujours 0 pour le montage.
+   */
+  merged: number;
 }
 
 /** Drapeaux d'une frame dans `MoshState.frames`. */

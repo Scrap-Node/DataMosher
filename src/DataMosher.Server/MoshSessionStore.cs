@@ -84,22 +84,23 @@ public sealed class MoshSessionStore : IDisposable
         return session;
     }
 
+    /// <summary>
+    /// Oublie une vidéo. Ce qui tourne encore dans son dossier s'arrête (ffmpeg
+    /// compris) ; le dossier et ses fichiers ouverts partent quand la dernière
+    /// opération en est sortie, jamais sous une extraction. On l'attend 10 s
+    /// au plus : au-delà, le ménage se fera à sa sortie.
+    /// </summary>
     public bool Remove(string id)
     {
         if (!_sessions.TryRemove(id, out var session)) return false;
         // un MP4 en cours d'encodage s'arrête avec sa vidéo
         session.DiscardExport();
-        // une édition ou un rendu en cours finit d'abord ; au-delà de 10 s, on n'attend plus
-        bool locked = session.Gate.Wait(TimeSpan.FromSeconds(10));
-        try
+        var cleanup = session.CloseAsync().ContinueWith(_ =>
         {
             session.Dispose();
-        }
-        finally
-        {
-            if (locked) session.Gate.Release();
-        }
-        TryDelete(session.Directory);
+            TryDelete(session.Directory);
+        }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        cleanup.Wait(TimeSpan.FromSeconds(10));
         return true;
     }
 
@@ -132,19 +133,24 @@ public sealed class MoshSessionStore : IDisposable
     }
 
     /// <summary>
-    /// À l'arrêt de l'application, tout le dossier de travail part. Chaque
-    /// vidéo lâche d'abord son buffer, qui attend ses fusions et ses
-    /// suppressions en tâche de fond : rien ne s'écrit ni ne s'efface plus
-    /// dans le dossier pendant qu'on le supprime.
+    /// À l'arrêt de l'application, ce qui tourne s'arrête, et tout le dossier
+    /// de travail part. Comme <see cref="Remove"/> : chaque vidéo ferme d'abord
+    /// ses opérations, puis lâche son buffer, qui attend ses fusions et ses
+    /// suppressions en tâche de fond. Rien ne s'écrit ni ne s'efface plus dans
+    /// le dossier pendant qu'on le supprime.
     /// </summary>
     public void Dispose()
     {
-        foreach (var session in _sessions.Values)
+        var sessions = _sessions.Values.ToList();
+        var closing = new List<Task>();
+        foreach (var session in sessions)
         {
             session.DiscardExport();
-            session.Dispose();
+            closing.Add(session.CloseAsync());
         }
         _sessions.Clear();
+        Task.WaitAll(closing.ToArray(), TimeSpan.FromSeconds(5));
+        foreach (var session in sessions) session.Dispose();
         TryDelete(Root);
     }
 }

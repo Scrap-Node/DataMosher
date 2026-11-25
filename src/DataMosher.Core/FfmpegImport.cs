@@ -37,6 +37,20 @@ public static class FfmpegImport
             // (import → édition → export) : un fichier fraîchement importé
             // n'a jamais d'audio, donc jamais ce refus.
             "-an",
+            // La vidéo commence à 0, même quand la source la fait démarrer
+            // après l'audio, ou qu'un AVI à B-frames décale sa première
+            // frame : la cadence constante, ci-dessous, comblerait sinon ce
+            // début par des copies de la première frame (15 pour une vidéo
+            // qui démarre 0,5 s après l'audio, à 30 im/s).
+            "-vf", "setpts=PTS-STARTPTS",
+            // Une frame par chunk, à cadence constante. Sans ça, une source à
+            // cadence variable (téléphone, capture d'écran), ou un AVI à
+            // B-frames dont les timestamps ont des trous, laisse ffmpeg
+            // combler chaque trou par un chunk vide, qu'AviIndex refuse : pas
+            // d'en-tête VOP. Ici, le trou devient une vraie frame, répétée.
+            // Une source déjà à cadence constante, qui commence à 0, donne le
+            // même fichier, octet pour octet.
+            "-fps_mode", "cfr",
             outputPath,
         ], ct).ConfigureAwait(false);
 

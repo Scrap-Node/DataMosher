@@ -71,4 +71,43 @@ public class FfmpegRunnerTests
             UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
             UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
     }
+
+    /// <summary>
+    /// Annulé pendant que ffmpeg tourne : ffmpeg est tué, et l'annulation ne
+    /// rend la main qu'une fois le processus sorti. Sous Windows, il tiendrait
+    /// sinon encore ses fichiers quand l'appelant supprime leur dossier.
+    /// </summary>
+    [Fact]
+    public async Task Cancelling_A_Running_Ffmpeg_Returns_Once_It_Has_Exited()
+    {
+        var runner = FfmpegRunner.Resolve(Path.GetTempPath());
+        var started = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        runner.Started = pid => started.TrySetResult(pid);
+        using var cts = new CancellationTokenSource();
+
+        // dix minutes de mire à décoder pour rien : il tourne encore quand on l'annule
+        var run = runner.RunFfmpegAsync(
+            ["-hide_banner", "-loglevel", "error", "-re", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=25:duration=600", "-f", "null", "-"],
+            cts.Token);
+        int pid = await started.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        await Task.Delay(200);
+        Assert.False(run.IsCompleted);
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
+
+        Assert.False(IsRunning(pid), $"ffmpeg ({pid}) tourne encore après l'annulation");
+    }
+
+    private static bool IsRunning(int pid)
+    {
+        try
+        {
+            using var process = System.Diagnostics.Process.GetProcessById(pid);
+            return !process.HasExited;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+    }
 }

@@ -39,6 +39,21 @@ internal static class AviFixtures
         return RunFfmpegToFile(args, extension: "avi");
     }
 
+    /// <summary>
+    /// Comme <see cref="Generate"/>, à une cadence donnée en fraction, comme
+    /// ffmpeg l'écrit (<c>30000/1001</c> : 29,97 im/s) : le "strh" porte alors
+    /// 1001/30000, et "avih" une durée de frame arrondie à la microseconde.
+    /// </summary>
+    public static byte[] GenerateAtRate(int frameCount, int gopSize, string rate, int width = 32, int height = 32)
+    {
+        string[] args =
+        [
+            "-f", "lavfi", "-i", $"testsrc=size={width}x{height}:rate={rate}", "-frames:v", Inv(frameCount),
+            "-c:v", "mpeg4", "-vtag", "XVID", "-g", Inv(gopSize), "-qscale:v", "5",
+        ];
+        return RunFfmpegToFile(args, extension: "avi");
+    }
+
     /// <summary>Comme <see cref="Generate"/>, mais avec une piste audio
     /// (sinus, PCM) en plus — pour exercer le rejet des fichiers avec audio
     /// côté <see cref="AviWriter"/>.</summary>
@@ -69,6 +84,56 @@ internal static class AviFixtures
             "-c:v", "mpeg4",
         ];
         return RunFfmpegToFile(args, extension: "mp4");
+    }
+
+    /// <summary>
+    /// Une source à cadence variable, comme une vidéo de téléphone : une frame
+    /// sur sept manque, et les timestamps gardent les trous
+    /// (<c>-fps_mode vfr</c>). 10 im/s nominales, <paramref name="seconds"/>
+    /// secondes.
+    /// </summary>
+    public static byte[] GenerateVfrMp4Source(int seconds = 3)
+    {
+        string[] args =
+        [
+            "-f", "lavfi", "-i", $"testsrc=duration={Inv(seconds)}:size=160x120:rate=10",
+            "-vf", "select='not(eq(mod(n\\,7)\\,3))'", "-fps_mode", "vfr",
+            "-c:v", "mpeg4",
+        ];
+        return RunFfmpegToFile(args, extension: "mp4");
+    }
+
+    /// <summary>
+    /// Une vidéo qui démarre <paramref name="delay"/> s après son audio, comme
+    /// souvent à la sortie d'un téléphone ou d'un montage : 10 im/s,
+    /// <paramref name="seconds"/> secondes de vidéo. MPEG-4 et AAC natifs.
+    /// </summary>
+    public static byte[] GenerateMp4WithLateVideo(int seconds = 3, double delay = 0.5)
+    {
+        string[] args =
+        [
+            "-f", "lavfi", "-i", $"sine=duration={Inv(seconds + delay)}",
+            "-itsoffset", Inv(delay), "-f", "lavfi", "-i", $"testsrc=duration={Inv(seconds)}:size=160x120:rate=10",
+            "-map", "1:v", "-map", "0:a", "-c:v", "mpeg4", "-c:a", "aac",
+        ];
+        return RunFfmpegToFile(args, extension: "mp4");
+    }
+
+    /// <summary>
+    /// Un AVI à B-frames. L'AVI ne porte pas de timestamps de présentation :
+    /// ffmpeg en déduit qui ont des trous, comme ceux d'une source à cadence
+    /// variable. MPEG-4 natif, jamais libx264 (voir <see cref="GenerateMp4Source"/>) :
+    /// un AVI H.264 à B-frames a les mêmes trous.
+    /// </summary>
+    public static byte[] GenerateAviWithBFrames(int frameCount = 20, int fps = 10)
+    {
+        double duration = frameCount / (double)fps;
+        string[] args =
+        [
+            "-f", "lavfi", "-i", $"testsrc=duration={Inv(duration)}:size=160x120:rate={fps}",
+            "-c:v", "mpeg4", "-bf", "2",
+        ];
+        return RunFfmpegToFile(args, extension: "avi");
     }
 
     /// <summary>Sortie d'erreur de <see cref="Decode"/> — vide si et

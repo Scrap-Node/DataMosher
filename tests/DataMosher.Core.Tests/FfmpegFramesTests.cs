@@ -16,6 +16,129 @@ public class FfmpegFramesTests
         return dir;
     }
 
+    /// <summary>
+    /// Une fenêtre de la source décodée depuis l'I-frame qui la précède : les
+    /// mêmes fichiers, aux mêmes octets, qu'une extraction de toute la vidéo,
+    /// comme la lecture le faisait. Y compris quand deux I-frames se suivent.
+    /// </summary>
+    [Theory]
+    [InlineData(5)]
+    [InlineData(1)]
+    public async Task ExtractRangeFromKeyframe_Gives_The_Files_Of_A_Full_Extraction(int gop)
+    {
+        var bytes = AviFixtures.Generate(frameCount: 20, gopSize: gop);
+        string sourcePath = Path.Combine(Path.GetTempPath(), $"datamosher-src-{Guid.NewGuid():N}.avi");
+        string full = TempDir();
+        try
+        {
+            await File.WriteAllBytesAsync(sourcePath, bytes);
+            using var buffer = FileBuffer.FromBytes("x.avi", bytes);
+            var frames = AviIndex.Parse(buffer);
+            var timeBase = AviIndex.ReadTiming(buffer).TimeBase!;
+            Assert.Equal(20, await FfmpegFrames.ExtractAllAsync(Runner, sourcePath, full));
+
+            foreach (var (first, end) in new[] { (0, 20), (3, 9), (7, 13), (15, 20), (19, 20) })
+            {
+                int keyframe = frames.Take(first + 1).Last(f => f.IsKeyframe).Number;
+                string window = TempDir();
+                try
+                {
+                    int written = await FfmpegFrames.ExtractRangeFromKeyframeAsync(
+                        Runner, sourcePath, window, first, end, keyframe, timeBase);
+                    Assert.Equal(end - first, written);
+                    for (int i = first; i < end; i++)
+                    {
+                        Assert.True(File.ReadAllBytes(Path.Combine(full, $"{i}.jpg")).AsSpan()
+                                .SequenceEqual(File.ReadAllBytes(Path.Combine(window, $"{i}.jpg"))),
+                            $"GOP {gop}, fenêtre [{first}, {end}) depuis l'I-frame {keyframe} : frame {i} différente");
+                    }
+                }
+                finally
+                {
+                    Directory.Delete(window, recursive: true);
+                }
+            }
+        }
+        finally
+        {
+            File.Delete(sourcePath);
+            Directory.Delete(full, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Une fenêtre décodée depuis le début (le clip moshé d'une longue
+    /// vidéo) s'arrête à sa dernière frame : mêmes fichiers, mêmes octets
+    /// qu'une extraction complète, première et dernière frame de la fenêtre
+    /// comprises, et jusqu'à la fin du fichier.
+    /// </summary>
+    [Fact]
+    public async Task ExtractAll_With_A_Range_Gives_The_Files_Of_A_Full_Extraction()
+    {
+        var bytes = AviFixtures.Generate(frameCount: 20, gopSize: 5);
+        string sourcePath = Path.Combine(Path.GetTempPath(), $"datamosher-src-{Guid.NewGuid():N}.avi");
+        string full = TempDir();
+        try
+        {
+            await File.WriteAllBytesAsync(sourcePath, bytes);
+            Assert.Equal(20, await FfmpegFrames.ExtractAllAsync(Runner, sourcePath, full));
+            foreach (var (first, end) in new[] { (0, 1), (4, 11), (12, 20), (19, 20) })
+            {
+                string window = TempDir();
+                try
+                {
+                    Assert.Equal(end - first, await FfmpegFrames.ExtractAllAsync(Runner, sourcePath, window, rangeStart: first, rangeEndExclusive: end));
+                    for (int i = first; i < end; i++)
+                    {
+                        Assert.True(File.ReadAllBytes(Path.Combine(full, $"{i}.jpg")).AsSpan()
+                                .SequenceEqual(File.ReadAllBytes(Path.Combine(window, $"{i}.jpg"))),
+                            $"fenêtre [{first}, {end}) : frame {i} différente");
+                    }
+                }
+                finally
+                {
+                    Directory.Delete(window, recursive: true);
+                }
+            }
+        }
+        finally
+        {
+            File.Delete(sourcePath);
+            Directory.Delete(full, recursive: true);
+        }
+    }
+
+    /// <summary>Loin dans une vidéo à 29,97 im/s : la fenêtre d'une lecture, sans décoder ce qui précède.</summary>
+    [Fact]
+    public async Task ExtractRangeFromKeyframe_Finds_A_Far_Window_At_29_97_Frames_Per_Second()
+    {
+        var bytes = AviFixtures.GenerateAtRate(frameCount: 30_000, gopSize: 12, rate: "30000/1001");
+        string sourcePath = Path.Combine(Path.GetTempPath(), $"datamosher-src-{Guid.NewGuid():N}.avi");
+        string fromStart = TempDir();
+        string fromKeyframe = TempDir();
+        try
+        {
+            await File.WriteAllBytesAsync(sourcePath, bytes);
+            using var buffer = FileBuffer.FromBytes("x.avi", bytes);
+            var timeBase = AviIndex.ReadTiming(buffer).TimeBase!;
+
+            await FfmpegFrames.ExtractAllAsync(Runner, sourcePath, fromStart, rangeStart: 29_980, rangeEndExclusive: 30_000);
+            Assert.Equal(20, await FfmpegFrames.ExtractRangeFromKeyframeAsync(
+                Runner, sourcePath, fromKeyframe, 29_980, 30_000, keyframeIndex: 29_976, timeBase));
+            for (int i = 29_980; i < 30_000; i++)
+            {
+                Assert.True(File.ReadAllBytes(Path.Combine(fromStart, $"{i}.jpg")).AsSpan()
+                    .SequenceEqual(File.ReadAllBytes(Path.Combine(fromKeyframe, $"{i}.jpg"))), $"frame {i} différente");
+            }
+        }
+        finally
+        {
+            File.Delete(sourcePath);
+            Directory.Delete(fromStart, recursive: true);
+            Directory.Delete(fromKeyframe, recursive: true);
+        }
+    }
+
     [Fact]
     public async Task ExtractAll_Emits_Exactly_One_Jpeg_Per_Decoded_Frame()
     {

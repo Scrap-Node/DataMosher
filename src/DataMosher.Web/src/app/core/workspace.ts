@@ -46,6 +46,8 @@ export class Workspace {
   private readonly toast = inject(ScrapToast);
   /** Le toast de la dernière passe, le seul dont « Annuler » vise encore la bonne passe. */
   private passToast: number | null = null;
+  /** Le numéro du dernier import lancé : un import plus ancien qui finit après lui ne compte plus. */
+  private importSeq = 0;
 
   // ---------- import ----------
   readonly limits = signal<Limits>({
@@ -167,10 +169,31 @@ export class Workspace {
   });
   readonly pastedHere = computed(() => this.pastesHere().reduce((n, p) => n + p.total, 0));
 
-  /** La vidéo diffère de l'original : une édition de montage ou une passe de destruction. */
+  /**
+   * La vidéo diffère de l'original : une édition de montage ou une passe de
+   * destruction, fusionnée ou non.
+   */
   readonly modified = computed(() => {
     const s = this.state();
-    return !!s && s.script.count + s.journal.count > 0;
+    return !!s && s.script.count + appliedPasses(s) > 0;
+  });
+
+  /**
+   * Les passes de destruction appliquées, fusionnées comprises : le nombre
+   * que donnent la barre d'état et le toast d'une passe.
+   */
+  readonly appliedPasses = computed(() => {
+    const s = this.state();
+    return s ? appliedPasses(s) : 0;
+  });
+
+  /**
+   * « Tout annuler » a quelque chose à retirer : une passe annulable, ou des
+   * passes fusionnées, qui restent appliquées une fois toutes les autres annulées.
+   */
+  readonly canResetJournal = computed(() => {
+    const j = this.state()?.journal;
+    return !!j && (j.canUndo || j.merged > 0);
   });
 
   /** Fenêtre minimale : une frame. */
@@ -209,6 +232,28 @@ export class Workspace {
     return this.api.moshedImage(s.id, this.currentFrame(), s.hash, this.slot());
   });
 
+  /** Ce dont l'estimation dépend : rien d'autre ne la redemande. */
+  private readonly estimateQuery = computed(
+    (): EstimateQuery | null => {
+      const s = this.state();
+      if (!s) return null;
+      const scope = this.scope();
+      return {
+        id: s.id,
+        scope,
+        frame: scope === 'CurrentFrame' ? this.currentFrame() : 0,
+        operator: this.operator(),
+        blockSize: this.blockSize(),
+        // après un échec, la prochaine action ou le prochain pas la redemandent
+        retry: this.estimateFailed() ? `${s.hash}|${this.currentFrame()}` : '',
+      };
+    },
+    { equal: sameEstimateQuery },
+  );
+
+  /** La dernière estimation a échoué : elle ne reste pas figée. */
+  private readonly estimateFailed = signal(false);
+
   readonly destructionReadout = computed(() => {
     const e = this.estimate();
     if (!e) return '';
@@ -230,20 +275,15 @@ export class Workspace {
     // À la pause, la place atteinte devient la place courante
     this.player.onPause = (place) => this.moveTo(place);
 
-    // L'estimation suit la portée, l'opérateur, la taille de bloc et la frame
-    // courante, un appel à la fois
+    // L'estimation suit la vidéo, la portée, l'opérateur et la taille de bloc,
+    // un appel à la fois. Pas les éditions : le masque ne dépend que des frames
+    // de l'import. Ni la frame courante, sauf pour la portée qui la vise.
     let timer: ReturnType<typeof setTimeout> | undefined;
     effect(() => {
-      const s = this.state();
-      const request = [
-        this.scope(),
-        this.currentFrame(),
-        this.operator(),
-        this.blockSize(),
-      ] as const;
+      const query = this.estimateQuery();
       clearTimeout(timer);
-      if (!s) return;
-      timer = setTimeout(() => untracked(() => void this.refreshEstimate(s.id, ...request)), 120);
+      if (!query) return;
+      timer = setTimeout(() => untracked(() => void this.refreshEstimate(query)), 120);
     });
   }
 
@@ -276,12 +316,20 @@ export class Workspace {
     this.error.set(null);
     this.importing.set(true);
     this.status.set(`Import de ${file.name}…`);
-    const previous = this.state();
+    const seq = ++this.importSeq;
     try {
       const state = await this.api.import(file, this.gop(), this.maxMb());
+      // un import lancé après celui-ci l'emporte : cette vidéo-ci ne s'affichera jamais
+      if (seq !== this.importSeq) {
+        void this.api.remove(state.id);
+        return;
+      }
+      const previous = this.state();
       if (previous) void this.api.remove(previous.id);
       this.closePassToast();
       this.player.reset();
+      // l'export de l'ancienne vidéo part avec elle
+      this.exportJob.set(null);
       this.state.set(state);
       this.moveTo({ frame: 0, slot: 0 });
       // une plage d'une autre vidéo ne veut rien dire dans celle-ci
@@ -290,11 +338,12 @@ export class Workspace {
       this.swapped.set(false);
       this.status.set('Prêt.');
     } catch (e) {
+      if (seq !== this.importSeq) return;
       // la vidéo déjà chargée, et son montage, restent intacts
       this.error.set(message(e));
       this.status.set('Import impossible.');
     } finally {
-      this.importing.set(false);
+      if (seq === this.importSeq) this.importing.set(false);
     }
   }
 
@@ -444,14 +493,17 @@ export class Workspace {
       this.toast.show('Aucun bloc touché : augmente la densité ou élargis la portée.', 'warning');
       return;
     }
-    const pass = result.state.journal.count;
+    // son rang parmi les passes appliquées, fusionnées comprises : au-delà de
+    // 20, le journal n'en compte que 20 d'annulables
+    const pass = appliedPasses(result.state);
     this.closePassToast();
     this.passToast = this.toast.show(`Passe ${formatCount(pass)} appliquée`, 'success', {
       action: {
         label: 'Annuler',
         // seulement si elle est encore la dernière : sinon on annulerait une autre passe
         run: () => {
-          if (this.state()?.journal.count === pass) void this.journalStep('undo');
+          const s = this.state();
+          if (s && appliedPasses(s) === pass) void this.journalStep('undo');
         },
       },
     });
@@ -475,7 +527,9 @@ export class Workspace {
     this.preparing.set(true);
     try {
       const clip = await this.api.playback(s.id, this.currentFrame());
-      if (this.state()?.hash !== s.hash) return;
+      // deux vidéos fraîchement importées ont la même clé : la vidéo compte aussi
+      const now = this.state();
+      if (now?.id !== s.id || now.hash !== s.hash) return;
       this.player.start(clip, clipIndex(clip, { frame: this.currentFrame(), slot: this.slot() }));
     } catch (e) {
       this.fail(`Lecture impossible : ${message(e)}`);
@@ -507,7 +561,8 @@ export class Workspace {
     let jobId: string | null = null;
     try {
       const { job } = await this.api.startExport(s.id, format, this.saveDialog());
-      if (!job) return;
+      // une autre vidéo a été importée entre-temps : cet export est parti avec la sienne
+      if (!job || this.state()?.id !== s.id) return;
       jobId = job.id;
       this.exportJob.set(job);
       let current = job;
@@ -578,12 +633,15 @@ export class Workspace {
     this.busy.set(true);
     try {
       const result = await call(s.id);
+      // une autre vidéo a été importée pendant l'action : son résultat ne la concerne pas
+      if (this.state()?.id !== s.id) return null;
       if (result.state.hash !== s.hash) this.player.reset();
       this.state.set(result.state);
       this.status.set('Prêt.');
       return result;
     } catch (e) {
-      this.fail(message(e));
+      // l'ancienne vidéo, fermée par l'import, répond qu'elle n'est plus là : rien à dire
+      if (this.state()?.id === s.id) this.fail(message(e));
       return null;
     } finally {
       this.busy.set(false);
@@ -600,23 +658,37 @@ export class Workspace {
     this.passToast = null;
   }
 
-  private async refreshEstimate(
-    id: string,
-    scope: Scope,
-    frame: number,
-    op: Operator,
-    blockSize: number,
-  ) {
+  /**
+   * Une réponse qui arrive après que la question a changé (une autre portée,
+   * une autre vidéo) ne s'affiche pas : une réponse lente ne remplace pas une
+   * plus récente.
+   */
+  private async refreshEstimate(query: EstimateQuery) {
     try {
-      const estimate = await this.api.estimate(id, scope, frame, op, blockSize);
-      if (this.state()?.id === id) this.estimate.set(estimate);
+      const estimate = await this.api.estimate(
+        query.id,
+        query.scope,
+        query.frame,
+        query.operator,
+        query.blockSize,
+      );
+      if (!sameEstimateQuery(this.estimateQuery(), query)) return;
+      this.estimate.set(estimate);
+      this.estimateFailed.set(false);
     } catch {
+      if (!sameEstimateQuery(this.estimateQuery(), query)) return;
       this.estimate.set(null);
+      this.estimateFailed.set(true);
     }
   }
 }
 
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** Les passes de destruction appliquées : les annulables, et celles fusionnées dans la base. */
+function appliedPasses(s: MoshState): number {
+  return s.journal.count + s.journal.merged;
+}
 
 /** Fait télécharger une adresse au navigateur, sous le nom que donne le serveur. */
 function download(url: string): void {
@@ -631,4 +703,29 @@ function download(url: string): void {
 function message(e: unknown): string {
   if (e instanceof ApiError) return e.message;
   return e instanceof Error ? e.message : String(e);
+}
+
+/** Ce dont dépend l'estimation d'une passe. */
+interface EstimateQuery {
+  id: string;
+  scope: Scope;
+  frame: number;
+  operator: Operator;
+  blockSize: number;
+  /** Vide, sauf après un échec : l'état et la frame courante, pour la redemander quand ils changent. */
+  retry: string;
+}
+
+function sameEstimateQuery(a: EstimateQuery | null, b: EstimateQuery | null): boolean {
+  return (
+    a === b ||
+    (!!a &&
+      !!b &&
+      a.id === b.id &&
+      a.scope === b.scope &&
+      a.frame === b.frame &&
+      a.operator === b.operator &&
+      a.blockSize === b.blockSize &&
+      a.retry === b.retry)
+  );
 }
