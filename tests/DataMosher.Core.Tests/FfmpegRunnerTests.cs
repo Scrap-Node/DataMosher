@@ -17,17 +17,13 @@ public class FfmpegRunnerTests
     [Fact]
     public void Resolve_Throws_When_Neither_Embedded_Nor_Path_Has_It()
     {
+        // Le PATH vide est passé à Resolve, pas posé dans l'environnement du
+        // processus : les autres classes de tests tournent en même temps.
+        // Une classe qui résolvait son ffmpeg pendant que le PATH était vide
+        // perdait tous ses tests (TypeInitializationException).
         string emptyDir = Directory.CreateTempSubdirectory("datamosher-noembed-").FullName;
-        string originalPath = Environment.GetEnvironmentVariable("PATH") ?? "";
-        try
-        {
-            Environment.SetEnvironmentVariable("PATH", emptyDir); // un dossier vide, garanti sans ffmpeg
-            Assert.Throws<FileNotFoundException>(() => FfmpegRunner.Resolve(emptyDir));
-        }
-        finally
-        {
-            Environment.SetEnvironmentVariable("PATH", originalPath);
-        }
+
+        Assert.Throws<FileNotFoundException>(() => FfmpegRunner.Resolve(emptyDir, pathVariable: emptyDir));
     }
 
     [Fact]

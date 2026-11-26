@@ -41,7 +41,16 @@ public sealed class FfmpegRunner
     /// test lui-même.</param>
     /// <exception cref="FileNotFoundException">Ni copie embarquée, ni PATH
     /// — échec explicite plutôt qu'un comportement silencieusement dégradé.</exception>
-    public static FfmpegRunner Resolve(string appBaseDirectory)
+    public static FfmpegRunner Resolve(string appBaseDirectory) =>
+        Resolve(appBaseDirectory, Environment.GetEnvironmentVariable("PATH"));
+
+    /// <summary>
+    /// Comme <see cref="Resolve(string)"/>, mais cherche dans le PATH donné
+    /// plutôt que dans celui du processus. Un test peut ainsi vider le PATH
+    /// sans modifier l'environnement, que lisent en même temps les tests qui
+    /// tournent en parallèle.
+    /// </summary>
+    internal static FfmpegRunner Resolve(string appBaseDirectory, string? pathVariable)
     {
         string exeSuffix = OperatingSystem.IsWindows() ? ".exe" : "";
         string embeddedDir = Path.Combine(appBaseDirectory, "ffmpeg-bin");
@@ -53,8 +62,8 @@ public sealed class FfmpegRunner
 
         string ffmpegName = "ffmpeg" + exeSuffix;
         string ffprobeName = "ffprobe" + exeSuffix;
-        string? pathFfmpeg = FindOnPath(ffmpegName);
-        string? pathFfprobe = FindOnPath(ffprobeName);
+        string? pathFfmpeg = FindOnPath(ffmpegName, pathVariable);
+        string? pathFfprobe = FindOnPath(ffprobeName, pathVariable);
         if (pathFfmpeg is not null && pathFfprobe is not null)
             return new FfmpegRunner(pathFfmpeg, pathFfprobe);
 
@@ -62,9 +71,8 @@ public sealed class FfmpegRunner
             $"ffmpeg/ffprobe introuvables : ni embarqués dans \"{embeddedDir}\", ni sur le PATH.");
     }
 
-    private static string? FindOnPath(string fileName)
+    private static string? FindOnPath(string fileName, string? pathVar)
     {
-        string? pathVar = Environment.GetEnvironmentVariable("PATH");
         if (string.IsNullOrEmpty(pathVar)) return null;
         foreach (var dir in pathVar.Split(Path.PathSeparator))
         {
